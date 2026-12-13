@@ -1,0 +1,77 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # the whole history, for the commit list in the release notes
+
+      - name: Version
+        shell: pwsh
+        run: |
+          $name = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          "NAME=$name" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "VERSION=$($name -replace '^v', '')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGPSARROWS_VERSION=$env:VERSION"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/pkg/plugins | Out-Null
+          Copy-Item build/Release/GpsArrows.asi dist/pkg/plugins
+          Copy-Item README.md dist/pkg
+          Compress-Archive dist/pkg/* "dist/GpsArrows-$env:NAME.zip"
+          "PKG=dist/GpsArrows-$env:NAME.zip" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GpsArrows-${{ env.NAME }}
+          path: dist/pkg/
+
+      # The annotated tag's message is the changelog. A tag without one (or a lightweight tag) gets the
+      # list of commits since the previous tag instead.
+      - name: Release notes
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = ''
+          $ref = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:GITHUB_REF_NAME" | ConvertFrom-Json
+          if ($ref.object.type -eq 'tag') {
+            $notes = ((gh api "repos/$env:GITHUB_REPOSITORY/git/tags/$($ref.object.sha)" --jq '.message') -join "`n").Trim()
+          }
+          if (-not $notes) {
+            $prev = git describe --tags --abbrev=0 "$env:GITHUB_REF_NAME^" 2>$null
+            $range = if ($prev) { "$prev..$env:GITHUB_REF_NAME" } else { $env:GITHUB_REF_NAME }
+            $notes = ((git log $range --no-merges --pretty=format:'- %s') -join "`n").Trim()
+          }
+          if (-not $notes) { $notes = "GPS HUD for GTA VI $env:GITHUB_REF_NAME" }
+          $notes | Out-File release-notes.md -Encoding utf8
+          Get-Content release-notes.md
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME $env:PKG --title "GPS HUD for GTA VI $env:GITHUB_REF_NAME" --notes-file release-notes.md
