@@ -51,9 +51,9 @@ Delete the file to get the defaults back.
 
 ## Building from source
 
-You need Visual Studio 2022 (or its Build Tools) with the C++ workload and CMake 3.21 or newer:
+You need Visual Studio 2022 or newer (or its Build Tools) with the C++ workload, and CMake 3.21 or newer:
 ```
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -A x64
 cmake --build build --config Release
 ```
 The plugin is written to `build\Release\GpsArrows.asi`. Everything else it needs is in `sdk/`.

@@ -28,7 +28,7 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGPSARROWS_VERSION=$env:VERSION"
+          cmake -S . -B build -A x64 "-DGPSARROWS_VERSION=$env:VERSION"   # the newest Visual Studio on the runner
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --config Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
