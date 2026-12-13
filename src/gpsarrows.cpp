@@ -3,11 +3,9 @@
 // keys, prop spawning) is in vise_host.cpp, behind the ViceHook-style calls of sdk/main.h.
 //
 // Like GPS HUD it draws nothing itself: it places real props along the route and lets the game render them, so
-// buildings and cars hide them and they never lag the camera. Three styles:
-//   Style=Signs     the game's yellow road signs floating above the road, facing the driver: turn left / right,
-//                   curve left / right, or straight on, picked from where the route goes next
-//   Style=Floating  one arrow model floating above the road, rotated left or right with the bend ahead
-//   Style=Road      flat arrows lying on the road, tilted to its slope, tip along the route (GPS HUD's look)
+// buildings and cars hide them and they never lag the camera. The arrows lie flat on the road, tilted to its slope,
+// tip along the route (GPS HUD's look). Before a sharp turn one more arrow of the same model floats high above the
+// turn, upright and facing the driver, pointing left or right ([TurnSigns]).
 // The arrows can glow (the game's object highlight), and the nearest few can light the road around them with a
 // light drawn by DRAW_LIGHT_WITH_RANGE ([Arrows] Glow, GPS HUD's orange glow).
 //
@@ -184,20 +182,14 @@ uint64_t modelKeyOf(const std::string& name) {
     return h1 + h2;
 }
 
-// A model the plugin places: an arrow, or one of the road signs.
+// The model the plugin places (the arrow; kept as a list so the pool file can tell models apart).
 struct ModelInfo {
     std::string name;
     uint64_t key = 0;          // 0: not used
     V3 tip = V3(0, 0, 1), face = V3(0, -1, 0);
-    bool sign = false;         // a road sign on a post: its plate, not its middle, goes at the set height
     bool ready = false;
     V3 mn, mx;
-    // the model's point that goes `Height` above the road
-    V3 anchor() const {
-        V3 c = (mn + mx) * 0.5f;
-        if (sign) c.z = mx.z - (mx.x - mn.x) * 0.5f;  // a square or diamond plate at the top of the post
-        return c;
-    }
+    V3 anchor() const { return (mn + mx) * 0.5f; }
 };
 std::vector<ModelInfo> g_models;
 
@@ -221,29 +213,25 @@ struct Settings {
     float arriveDistance = 20.f;
     float goalWeight = 1.0f, turnWeight = 0.5f;
     // objects
-    int style = 2;  // 0 road, 1 floating, 2 signs (all real props in the world)
-    // signs: the model for each direction ("NONE": no sign there; a missing curve sign falls back to the turn sign)
-    std::string signStraight = "prop_am_sign_merge_right_01a", signLeft = "prop_am_sign_turn_left_01a",
-                signRight = "prop_am_sign_turn_right_01b", signCurveLeft = "prop_am_sign_turn_leftcurve_01a",
-                signCurveRight = "prop_am_sign_turn_rightcurve_01b";
-    float turnDegrees = 50.f, curveDegrees = 18.f;  // the route's turn over SignLook that makes a turn / curve sign
-    bool signCentre = false;   // over the route's line instead of at the roadside
-    float signSide = 1.f;      // metres beyond the road's right edge
-    float signMaxEdge = 14.f;  // how far right of the route to look for the edge
-    float signNoEdge = 5.f;    // metres right of the route when no edge is found
-    std::string modelName = "prop_am_ic_cr_arrow_1";
-    uint64_t modelKey = 0xCD9410AF4AF8A0C9ull;
-    V3 tipAxis = V3(0, 0, 1), faceAxis = V3(0, -1, 0);  // model axes: where the arrow points, where its face looks
-    float height = 0.05f;      // road: bottom above the road; floating: centre above the road
-    float sink = 0.f;          // road: fraction of the model's height pushed into the road
-    float spacing = 9.f, minDistance = 15.f, maxDistance = 65.f;
+    std::string modelName = "le_led_chevron";
+    uint64_t modelKey = 0;
+    V3 tipAxis = V3(0, 1, 0), faceAxis = V3(0, 0, 1);  // model axes: where the arrow points, where its face looks
+    float height = 0.03f;      // the arrow's bottom above the road
+    float sink = 0.f;          // fraction of the model's height pushed into the road
+    float spacing = 12.f, minDistance = 15.f, maxDistance = 65.f;
     int maxCount = 10;
     float curveTurnDegrees = 15.f;
     float speedLookahead = 2.f, speedMaxDistance = 160.f;
-    float signLook = 25.f;     // floating: the arrow points where the route goes over this many metres
-    bool signSnap = false;     // floating: only left / straight / right
-    float signMaxAngle = 90.f;
-    int tint = -1;             // SET_OBJECT_TINT_INDEX (-1: leave it)
+    // turn signs: an arrow floating above each sharp turn ahead
+    bool turnSigns = true;
+    bool signsFromGame = true;     // at the minimap route's own turn instructions (else, or without them: its shape)
+    bool keepSigns = true;         // ... also at "keep left / right"
+    float turnDegrees = 60.f;      // the route's turn (heading TurnLook metres before vs after) that makes a sign
+    float turnLook = 15.f;
+    float signHeight = 5.f;        // the floating arrow's centre above the road
+    float signMaxDistance = 130.f; // how far ahead signs are shown (plus SpeedLookahead seconds of driving)
+    float signMinDistance = 8.f;   // a sign goes once the car is this close to the turn
+    int tint = -1;            // SET_OBJECT_TINT_INDEX (-1: leave it)
     int lightR = 255, lightG = 140, lightB = 0;
     float lightIntensity = 0.f;  // _SET_LIGHTS_INTENSITY_FOR_ENTITY (0: leave it)
     bool highlight = false;      // _SET_HIGHLIGHT_FOR_ENTITY: the game's glowing-object highlight on the arrows
@@ -304,25 +292,19 @@ const char* kDefaultIni =
     "TurnWeight=0.5          ; how strongly staying on the road is preferred (per radian of turn)\n"
     "\n"
     "[Arrows]\n"
-    "Style=Road              ; Road: flat arrows on the road. Floating: one arrow model above the road,\n"
-    "                        ; turned toward the bend. Signs: road signs ([Signs] below). All are\n"
-    "                        ; real props in the world\n"
-    "Model=le_led_chevron    ; Road and Floating: the arrow model (Floating: prop_am_ic_cr_arrow_1, +Z, -Y)\n"
+    "Model=le_led_chevron    ; the arrow model (a real prop in the world)\n"
     "ModelKey=                ; its 64-bit key; empty: worked out from Model\n"
     "TipAxis=+Y              ; the model's axis the arrow points along\n"
     "FaceAxis=+Z             ; the model's axis its face looks out of\n"
-    "Height=0.03             ; Road: the bottom above the road. Floating: the centre (2.2). Signs: the plate's centre (2.6)\n"
-    "Sink=0                  ; Road only: share of the model's thickness pushed into the road (0..0.9)\n"
-    "Spacing=12              ; metres between arrows (Floating, Signs: about 22)\n"
+    "Height=0.03             ; the arrow's bottom above the road\n"
+    "Sink=0                  ; share of the model's thickness pushed into the road (0..0.9)\n"
+    "Spacing=12              ; metres between arrows\n"
     "MinDistance=15          ; no arrows closer to the car than this\n"
     "MaxDistance=65          ; ... or further than this (more at speed, below)\n"
-    "MaxCount=10             ; Floating, Signs: about 6\n"
+    "MaxCount=10\n"
     "CurveTurnDegrees=15     ; arrows bunch up in bends, at most this much heading change between two\n"
-    "SpeedLookahead=2        ; seconds of driving added to MaxDistance\n"
+    "SpeedLookahead=2        ; seconds of driving added to MaxDistance (and to [TurnSigns] MaxDistance)\n"
     "SpeedMaxDistance=160\n"
-    "SignLook=25             ; Floating: the arrow points where the route is this many metres on\n"
-    "SignSnap=0              ; Floating: 1 = only left, straight or right\n"
-    "SignMaxAngle=90\n"
     "Tint=-1                 ; the model's tint palette entry (SET_OBJECT_TINT_INDEX); -1 leaves it\n"
     "LightColor=255,140,0    ; recolours the model's own glowing parts, if it has any ...\n"
     "LightIntensity=0        ; ... this bright (0: leave them)\n"
@@ -331,27 +313,25 @@ const char* kDefaultIni =
     "HighlightBrightness=40  ; ... times this\n"
     "Fade=1                  ; fade in when placed and out when dropped (never left see-through: that shimmers)\n"
     "FadeTimeMs=400\n"
-    "KeepDistance=           ; drop an arrow when it is this close ahead (negative: behind the car). Empty: Signs -3,\n"
-    "                        ; the others MinDistance\n"
+    "KeepDistance=           ; drop an arrow when it is this close ahead (negative: behind the car). Empty: MinDistance\n"
     "Glow=0                  ; 1: the nearest arrows light the road around them\n"
     "GlowColor=255,110,0\n"
     "GlowIntensity=5\n"
     "GlowRange=5\n"
-    "GlowOffset=0.6          ; Road: light this high above the arrow. Floating: this far in front of the sign\n"
+    "GlowOffset=0.6          ; the light this high above the arrow\n"
     "GlowMaxLights=3\n"
     "\n"
-    "[Signs]\n"
-    "; Style=Signs: which sign stands where, from the route's turn over SignLook. NONE leaves no sign there.\n"
-    "Straight=prop_am_sign_merge_right_01a\n"
-    "Left=prop_am_sign_turn_left_01a\n"
-    "Right=prop_am_sign_turn_right_01b\n"
-    "CurveLeft=prop_am_sign_turn_leftcurve_01a   ; NONE: the Left sign on curves too\n"
-    "CurveRight=prop_am_sign_turn_rightcurve_01b\n"
-    "TurnDegrees=50          ; a turn of at least this much shows Left / Right\n"
-    "CurveDegrees=18         ; ... at least this much, CurveLeft / CurveRight; less: Straight\n"
-    "Side=1                  ; metres beyond the road's right edge. Centre: over the route's line instead\n"
-    "MaxEdge=14              ; how far right of the route to look for the road's edge\n"
-    "NoEdge=5                ; metres right of the route where no edge is found\n";
+    "[TurnSigns]\n"
+    "; Before a sharp turn, one more arrow floats high above the turn, facing you and pointing left or right.\n"
+    "Enabled=1\n"
+    "Source=Game             ; Game: where the game's own directions say turn (the minimap route). Shape: wherever the\n"
+    "                        ; route bends sharply (also used when the game gives no directions)\n"
+    "Keep=1                  ; Game: a sign at \"keep left / right\" too\n"
+    "TurnDegrees=60          ; Shape: how sharp a turn needs a sign: the route's heading before it vs after it, each over\n"
+    "TurnLook=15             ; ... the stretch TurnLook to 2 x TurnLook metres from the turn\n"
+    "Height=5                ; the floating arrow's centre above the road\n"
+    "MaxDistance=130         ; signs show for turns this far ahead (more at speed)\n"
+    "MinDistance=8           ; ... and go once the car is this close to the turn\n";
 
 std::string iniPath() { return g_dir + "GpsArrows.ini"; }
 
@@ -400,55 +380,31 @@ void loadSettings() {
 
     if (modelKeyOf("prop_am_ic_cr_arrow_1") != 0xCD9410AF4AF8A0C9ull)
         logf("BUG: the model-name hash is wrong (give each model's key in the .ini)");
-    std::string style = iniStr("Arrows", "Style", "Road");
-    S.style = _stricmp(style.c_str(), "Road") == 0 ? 0 : _stricmp(style.c_str(), "Floating") == 0 ? 1 :
-              _stricmp(style.c_str(), "Chevrons") == 0 ? 0 : 2;
-    if (_stricmp(style.c_str(), "Chevrons") == 0) logf("Style=Chevrons (a 2D overlay) is gone: using Road (props on the road)");
-    S.modelName = iniStr("Arrows", "Model", S.style == 0 ? "le_led_chevron" : "prop_am_ic_cr_arrow_1");
+    if (!iniStr("Arrows", "Style", "").empty() || !iniStr("Signs", "Left", "").empty())
+        logf("Style and [Signs] are gone (flat arrows on the road, plus [TurnSigns]): those keys are ignored");
+    S.modelName = iniStr("Arrows", "Model", "le_led_chevron");
     std::string key = iniStr("Arrows", "ModelKey", "");
     S.modelKey = key.empty() ? modelKeyOf(S.modelName) : strtoull(key.c_str(), nullptr, 16);
-    S.signStraight = iniStr("Signs", "Straight", S.signStraight.c_str());
-    S.signLeft = iniStr("Signs", "Left", S.signLeft.c_str());
-    S.signRight = iniStr("Signs", "Right", S.signRight.c_str());
-    S.signCurveLeft = iniStr("Signs", "CurveLeft", S.signCurveLeft.c_str());
-    S.signCurveRight = iniStr("Signs", "CurveRight", S.signCurveRight.c_str());
-    S.turnDegrees = clampf(iniF("Signs", "TurnDegrees", 50.f), 5.f, 180.f);
-    S.curveDegrees = clampf(iniF("Signs", "CurveDegrees", 18.f), 1.f, S.turnDegrees);
-    std::string side = iniStr("Signs", "Side", "1");
-    S.signCentre = _stricmp(side.c_str(), "Centre") == 0 || _stricmp(side.c_str(), "Center") == 0;
-    S.signSide = S.signCentre ? 0.f : (float)atof(side.c_str());
-    S.signMaxEdge = clampf(iniF("Signs", "MaxEdge", 14.f), 1.f, 40.f);
-    S.signNoEdge = iniF("Signs", "NoEdge", 5.f);
-    S.tipAxis = axisFromName(iniStr("Arrows", "TipAxis", S.style == 0 ? "+Y" : "+Z").c_str(), V3(0, 0, 1));
-    S.faceAxis = axisFromName(iniStr("Arrows", "FaceAxis", S.style == 0 ? "+Z" : "-Y").c_str(), V3(0, -1, 0));
-    if (fabsf(dot(S.tipAxis, S.faceAxis)) > 0.5f) { logf("TipAxis and FaceAxis are the same axis: using +Z and -Y"); S.tipAxis = V3(0, 0, 1); S.faceAxis = V3(0, -1, 0); }
-    S.height = iniF("Arrows", "Height", S.style == 0 ? 0.03f : S.style == 1 ? 2.2f : 2.6f);
+    S.tipAxis = axisFromName(iniStr("Arrows", "TipAxis", "+Y").c_str(), V3(0, 1, 0));
+    S.faceAxis = axisFromName(iniStr("Arrows", "FaceAxis", "+Z").c_str(), V3(0, 0, 1));
+    if (fabsf(dot(S.tipAxis, S.faceAxis)) > 0.5f) { logf("TipAxis and FaceAxis are the same axis: using +Y and +Z"); S.tipAxis = V3(0, 1, 0); S.faceAxis = V3(0, 0, 1); }
+    S.height = iniF("Arrows", "Height", 0.03f);
     S.sink = clampf(iniF("Arrows", "Sink", 0.f), 0.f, 0.9f);
-    S.spacing = std::max(2.f, iniF("Arrows", "Spacing", S.style == 0 ? 12.f : 22.f));
-    S.minDistance = iniF("Arrows", "MinDistance", S.style == 0 ? 15.f : 18.f);
-    S.maxDistance = std::max(S.minDistance + 5.f, iniF("Arrows", "MaxDistance", S.style == 0 ? 65.f : 90.f));
-    S.maxCount = std::max(1, std::min(30, iniI("Arrows", "MaxCount", S.style == 0 ? 10 : 6)));
+    S.spacing = std::max(2.f, iniF("Arrows", "Spacing", 12.f));
+    S.minDistance = iniF("Arrows", "MinDistance", 15.f);
+    S.maxDistance = std::max(S.minDistance + 5.f, iniF("Arrows", "MaxDistance", 65.f));
+    S.maxCount = std::max(1, std::min(30, iniI("Arrows", "MaxCount", 10)));
 
-    // the models: one arrow (Floating, Road) or five signs (Signs: straight, left, right, curve left, curve right)
     g_models.clear();
-    auto addModel = [](const std::string& name, uint64_t key, V3 tip, V3 face, bool sign) {
+    {
         ModelInfo m;
-        if (!name.empty() && _stricmp(name.c_str(), "NONE") != 0) { m.name = name; m.key = key ? key : modelKeyOf(name); }
-        m.tip = tip; m.face = face; m.sign = sign;
+        if (!S.modelName.empty() && _stricmp(S.modelName.c_str(), "NONE") != 0) { m.name = S.modelName; m.key = S.modelKey; }
+        m.tip = S.tipAxis; m.face = S.faceAxis;
         g_models.push_back(m);
-    };
-    if (S.style == 2) {
-        for (const std::string* n : {&S.signStraight, &S.signLeft, &S.signRight, &S.signCurveLeft, &S.signCurveRight})
-            addModel(*n, 0, V3(0, 0, 1), V3(0, -1, 0), true);  // the game's signs: up is +Z, the face looks out of -Y
-    } else {
-        addModel(S.modelName, S.modelKey, S.tipAxis, S.faceAxis, false);
     }
     S.curveTurnDegrees = clampf(iniF("Arrows", "CurveTurnDegrees", 15.f), 0.f, 90.f);
     S.speedLookahead = clampf(iniF("Arrows", "SpeedLookahead", 2.f), 0.f, 10.f);
     S.speedMaxDistance = iniF("Arrows", "SpeedMaxDistance", 160.f);
-    S.signLook = clampf(iniF("Arrows", "SignLook", 25.f), 5.f, 100.f);
-    S.signSnap = iniI("Arrows", "SignSnap", 0) != 0;
-    S.signMaxAngle = clampf(iniF("Arrows", "SignMaxAngle", 90.f), 10.f, 180.f);
     S.fade = iniI("Arrows", "Fade", 1) != 0;
     S.tint = iniI("Arrows", "Tint", -1);
     {
@@ -463,7 +419,7 @@ void loadSettings() {
     }
     S.hlBright = clampf(iniF("Arrows", "HighlightBrightness", 40.f), 0.f, 100.f);
     S.fadeTimeMs = std::max(1, iniI("Arrows", "FadeTimeMs", 400));
-    S.keepDistance = std::min(S.minDistance, iniF("Arrows", "KeepDistance", S.style == 2 ? -3.f : S.minDistance));
+    S.keepDistance = std::min(S.minDistance, iniF("Arrows", "KeepDistance", S.minDistance));
     S.glow = iniI("Arrows", "Glow", 0) != 0;
     int r = 255, g = 110, b = 0;
     if (sscanf(iniStr("Arrows", "GlowColor", "255,110,0").c_str(), "%d,%d,%d", &r, &g, &b) == 3) { S.glowR = r; S.glowG = g; S.glowB = b; }
@@ -471,11 +427,16 @@ void loadSettings() {
     S.glowRange = clampf(iniF("Arrows", "GlowRange", 5.f), 0.5f, 40.f);
     S.glowOffset = iniF("Arrows", "GlowOffset", 0.6f);
     S.glowMaxLights = std::max(0, iniI("Arrows", "GlowMaxLights", 3));
-    std::string models;
-    for (auto& m : g_models) models += (models.empty() ? "" : ", ") + (m.key ? m.name : std::string("none"));
-    logf("settings: %s style, %s, %d every %.0f m, toggle key 0x%X",
-         S.style == 0 ? "Road" : S.style == 1 ? "Floating" : "Signs",
-         models.c_str(), S.maxCount, S.spacing, S.toggleKey);
+    S.turnSigns = iniI("TurnSigns", "Enabled", 1) != 0;
+    S.signsFromGame = _stricmp(iniStr("TurnSigns", "Source", "Game").c_str(), "Shape") != 0;
+    S.keepSigns = iniI("TurnSigns", "Keep", 1) != 0;
+    S.turnDegrees = clampf(iniF("TurnSigns", "TurnDegrees", 60.f), 10.f, 170.f);
+    S.turnLook = clampf(iniF("TurnSigns", "TurnLook", 15.f), 4.f, 60.f);
+    S.signHeight = clampf(iniF("TurnSigns", "Height", 5.f), 0.5f, 30.f);
+    S.signMaxDistance = clampf(iniF("TurnSigns", "MaxDistance", 130.f), 20.f, 400.f);
+    S.signMinDistance = clampf(iniF("TurnSigns", "MinDistance", 8.f), -20.f, 100.f);
+    logf("settings: %s, %d every %.0f m, turn signs %s, toggle key 0x%X", g_models[0].key ? S.modelName.c_str() : "no model",
+         S.maxCount, S.spacing, S.turnSigns ? "on" : "off", S.toggleKey);
 }
 
 // =========================================================================================== route
@@ -859,11 +820,10 @@ struct Placement {
     int alpha = -1;      // last alpha given to the object
     float fade = 0.f;    // 0..1, toward 1 while kept, toward 0 once leaving
     bool leaving = false;
-    V3 base;             // where it stands: the route point, or for a sign the roadside beside it
-    float edge = -1.f;   // signs: the road's edge found this far right of the route (-1: none)
-    V3 at;               // the model's anchor in the world (for the glow)
+    int dir = 0;         // turn signs: +1 a left turn, -1 a right one
 };
-std::vector<Placement> g_places;
+std::vector<Placement> g_places;  // the arrows on the road
+std::vector<Placement> g_signs;   // the turn signs above sharp turns
 
 // Finds the ground nearest `expectedZ` so arrows stay on the road the car is on, not a bridge above or a road below.
 bool roadSurface(const V3& p, float* z, V3* n) {
@@ -881,82 +841,29 @@ bool roadSurface(const V3& p, float* z, V3* n) {
     return found;
 }
 
-float signAngle(const Route& r, float s) {
-    float a = signedTurn(headingAt(r, s), headingAt(r, std::min(s + S.signLook, r.length - 1.f)));
-    float lim = S.signMaxAngle * kDeg;
-    a = clampf(a, -lim, lim);
-    if (S.signSnap) a = fabsf(a) < 30.f * kDeg ? 0.f : (a > 0 ? lim : -lim);
-    return a;
+// The rotation of an arrow on the road: along the route, in the road's slope.
+void orient(Placement& p) {
+    V3 n = p.up;
+    p.rot = orientation(norm(p.fwd - n * dot(p.fwd, n)), n, p.model);
 }
 
-// Signs: which sign the route's turn ahead calls for (-1: none there).
-int signModelFor(const Route& r, float s) {
-    float a = signedTurn(headingAt(r, s), headingAt(r, std::min(s + S.signLook, r.length - 1.f))) / kDeg;  // + left
-    auto has = [](int m) { return m < (int)g_models.size() && g_models[m].key != 0; };
-    int m;
-    if (fabsf(a) >= S.turnDegrees) m = a > 0 ? 1 : 2;
-    else if (fabsf(a) >= S.curveDegrees) m = a > 0 ? (has(3) ? 3 : 1) : (has(4) ? 4 : 2);
-    else m = 0;
-    return has(m) ? m : -1;
-}
-
-// The rotation of a placement (for its model), from its road point and heading.
-void orient(const Route& r, Placement& p) {
-    V3 up(0, 0, 1);
-    if (S.style == 0) {
-        V3 n = p.up;
-        p.rot = orientation(norm(p.fwd - n * dot(p.fwd, n)), n, p.model);  // along the road, in its slope
-    } else if (S.style == 1) {
-        // the arrow faces back down the road, rotated toward where the route goes
-        float a = signAngle(r, p.s);
-        V3 left = norm(cross(up, p.fwd));
-        p.rot = orientation(up * cosf(a) + left * sinf(a), -p.fwd, p.model);
-    } else {
-        p.rot = orientation(up, -p.fwd, p.model);  // a sign, upright, facing the driver
-    }
-}
-
-// The position of a placement, once its model's size is known.
+// The position of an arrow on the road, once its model's size is known: its bottom `Height` above the road and
+// `Sink` of its thickness under it.
 bool posePlacement(Placement& p) {
     if (!modelReady(p.model)) return false;
     const ModelInfo& mi = g_models[p.model];
-    if (S.style == 0) {
-        // bottom of the model `height` above the road, `sink` of its thickness under it
-        V3 n = p.up;
-        float lo = 1e9f, hi = -1e9f;
-        for (int i = 0; i < 8; i++) {
-            V3 c((i & 1) ? mi.mx.x : mi.mn.x, (i & 2) ? mi.mx.y : mi.mn.y, (i & 4) ? mi.mx.z : mi.mn.z);
-            float h = dot(p.rot.apply(c), n);
-            lo = std::min(lo, h); hi = std::max(hi, h);
-        }
-        V3 centre = p.rot.apply(mi.anchor());
-        centre = centre - n * dot(centre, n);
-        p.pos = p.road - centre + n * (-lo - (hi - lo) * S.sink + S.height);
-    } else {
-        p.at = p.base + V3(0, 0, S.height);
-        p.pos = p.at - p.rot.apply(mi.anchor());
+    V3 n = p.up;
+    float lo = 1e9f, hi = -1e9f;
+    for (int i = 0; i < 8; i++) {
+        V3 c((i & 1) ? mi.mx.x : mi.mn.x, (i & 2) ? mi.mx.y : mi.mn.y, (i & 4) ? mi.mx.z : mi.mn.z);
+        float h = dot(p.rot.apply(c), n);
+        lo = std::min(lo, h); hi = std::max(hi, h);
     }
+    V3 centre = p.rot.apply(mi.anchor());
+    centre = centre - n * dot(centre, n);
+    p.pos = p.road - centre + n * (-lo - (hi - lo) * S.sink + S.height);
     p.posed = true;
     return true;
-}
-
-// Signs: the roadside to the right of a route point. Steps right until the point is no longer road
-// (IS_POINT_ON_ROAD), then `Side` further; the ground there gives the post's foot.
-V3 roadside(const V3& road, const V3& fwd, float* edge) {
-    *edge = -1.f;
-    if (S.signCentre) return road;
-    V3 right = norm(cross(fwd, V3(0, 0, 1)));
-    auto onRoad = [&](float d) {
-        V3 q = road + right * d + V3(0, 0, 0.3f);
-        return PATHFIND::IS_POINT_ON_ROAD(toVec(q), Entity()) != 0;
-    };
-    if (onRoad(0.f))
-        for (float d = 0.5f; d <= S.signMaxEdge; d += 0.5f)
-            if (!onRoad(d)) { *edge = d - 0.25f; break; }
-    V3 b = road + right * (*edge >= 0.f ? *edge + S.signSide : S.signNoEdge);
-    float z; V3 n;
-    if (roadSurface(b, &z, &n)) b.z = z;
-    return b;
 }
 
 bool place(const Route& r, float s, float expectedZ, Placement* out, bool* grounded) {
@@ -973,13 +880,9 @@ bool place(const Route& r, float s, float expectedZ, Placement* out, bool* groun
     p.road = road;
     p.fwd = fwd;
     p.s = s;
-    p.up = S.style == 0 ? n : V3(0, 0, 1);
-    p.model = S.style == 2 ? signModelFor(r, s) : 0;
-    p.base = S.style == 2 && p.model >= 0 ? roadside(road, fwd, &p.edge) : road;
-    if (p.model >= 0) {
-        orient(r, p);
-        posePlacement(p);
-    }
+    p.up = n;
+    orient(p);
+    posePlacement(p);
     *out = p;
     return true;
 }
@@ -1010,7 +913,244 @@ void releasePlace(Placement& p, const V3& park) {
 void hideAll(const V3& park) {
     for (auto& p : g_places) releasePlace(p, park);
     g_places.clear();
+    for (auto& p : g_signs) releasePlace(p, park);
+    g_signs.clear();
     for (auto& s : g_pool) { hideSlot(s, park); s.owned = false; }
+}
+
+// Gives each placement in `list` that has none an object (a free one of its model; with none free, one more is
+// spawned if nothing else was this frame, when `spawned` is given) and shows it there.
+void showPlacements(std::vector<Placement>& list, const V3& park, bool* spawned) {
+    for (auto& p : list) {
+        if (p.slot >= 0 || p.model < 0 || p.leaving) continue;
+        int i = freeSlot(p.model);
+        if (i < 0) {
+            if (spawned && !*spawned) *spawned = growPool(p.model, park);
+            continue;
+        }
+        if (!p.posed) continue;
+        Slot& sl = g_pool[i];
+        sl.owned = true;
+        p.slot = i;
+        p.alpha = -1;
+        setPose(sl.e, p.pos, p.rot);
+        if (!sl.shown) { ENTITY::SET_ENTITY_VISIBLE(sl.e, TRUE); sl.shown = true; }
+    }
+}
+
+// Fades placements in when placed and out when leaving, over FadeTimeMs, and drops those faded out. Never left part
+// see-through: the game draws a see-through prop dithered, and with DLSS / TAA that shimmers, worst when standing still.
+void fadePlacements(std::vector<Placement>& list, float dt, const V3& park) {
+    float step = S.fade ? dt * 1000.f / S.fadeTimeMs : 1.f;
+    for (int i = (int)list.size() - 1; i >= 0; i--) {
+        Placement& p = list[i];
+        if (p.slot < 0) {
+            if (p.leaving) list.erase(list.begin() + i);
+            continue;
+        }
+        p.fade = clampf(p.fade + (p.leaving ? -step : step), 0.f, 1.f);
+        if (p.leaving && p.fade <= 0.f) { releasePlace(p, park); list.erase(list.begin() + i); continue; }
+        int alpha = (int)roundf(p.fade * 255.f);
+        if (alpha == p.alpha) continue;
+        Object e = g_pool[p.slot].e;
+        if (alpha >= 255) ENTITY::RESET_ENTITY_ALPHA(e);  // back to the ordinary opaque draw
+        else ENTITY::SET_ENTITY_ALPHA(e, alpha, FALSE);
+        p.alpha = alpha;
+    }
+}
+
+// --------------------------------------------------------------------------------- turn signs
+
+// The minimap route's turn-by-turn instructions (what the HUD shows), read with the route. In the slot header: the
+// number of live entries (dword) at +0x84 and a pointer to them at +0x88, 16 bytes each: the route point's index,
+// the type (2: coming up; 1: the one being done now, or the destination), the code (0 straight on, 2 turn, 3 keep,
+// 4 and 5 other turns, of 25 to 100 degrees (their HUD wording not checked),
+// 6 U-turn, 7 arrive) and the side (1 right, 2 left, 0 none). Checked in game on build 1.0.2.1.
+struct GpsInstruction { V3 at; int code; int side; };
+std::vector<GpsInstruction> g_gpsInstr;
+bool g_gpsInstrOk = false;
+
+struct Turn { float s; int dir; V3 in; float from, to; };  // where along the route, +1 left / -1 right, the heading
+                                                            // coming up to it, the stretch of route it covers
+
+// How much the route turns at `s` (radians, positive left): from its heading 2 x TurnLook to TurnLook metres before
+// `s` to its heading TurnLook to 2 x TurnLook metres after. Measuring away from `s` spans a corner the minimap's route
+// cuts with a short diagonal. The heading is followed through the stretch between, a few metres at a time, so a U-turn
+// adds up to about 180 degrees one way instead of flipping between left and right. Near either end of the route the
+// stretches are shorter (at least 5 m); false when there is not enough route there. `in`: the heading before.
+bool turnAt(const Route& r, float s, float* a, V3* in) {
+    const float L = S.turnLook;
+    float b1 = std::max(0.f, s - 2.f * L), b0 = std::min(s, std::max(s - L, b1 + 5.f));
+    float a1 = std::min(r.length, s + 2.f * L), a0 = std::max(s, std::min(s + L, a1 - 5.f));
+    if (b0 - b1 < 3.f || a1 - a0 < 3.f) return false;
+    V3 h1 = norm(flat(pointAt(r, b0) - pointAt(r, b1))), h2 = norm(flat(pointAt(r, a1) - pointAt(r, a0)));
+    if (len(h1) < 0.5f || len(h2) < 0.5f) return false;
+    float total = 0.f;
+    V3 prev = h1;
+    for (float x = b0; x <= a0; x += 3.f) {
+        V3 h = headingAt(r, x);
+        if (len(h) < 0.5f) continue;
+        total += signedTurn(prev, h);
+        prev = h;
+    }
+    total += signedTurn(prev, h2);
+    *a = total;
+    if (in) *in = h1;
+    return true;
+}
+
+// The sharp turns between `from` and `to` along the route: the stretches where turnAt is at least TurnDegrees, one
+// turn each, in the stretch's middle. Stretches the same way less than TurnLook apart are one turn.
+std::vector<Turn> findTurns(const Route& r, float from, float to) {
+    std::vector<Turn> out;
+    const float lim = S.turnDegrees * kDeg;
+    to = std::min(to, r.length);
+    bool in = false;
+    int dir = 0;
+    float start = 0.f, last = 0.f;
+    auto close = [&]() {
+        in = false;
+        if (!out.empty() && out.back().dir == dir && start - out.back().to < S.turnLook) start = out.back().from, out.pop_back();
+        Turn t;
+        t.from = start;
+        t.to = last;
+        t.s = (start + last) * 0.5f;
+        t.dir = dir;
+        float a;
+        if (!turnAt(r, t.s, &a, &t.in)) t.in = norm(flat(pointAt(r, t.s) - pointAt(r, std::max(0.f, t.s - S.turnLook))));
+        if (len(t.in) > 0.5f) out.push_back(t);
+    };
+    for (float s = std::max(0.f, from); s <= to; s += 2.f) {
+        float a = 0.f;
+        bool sharp = turnAt(r, s, &a, nullptr) && fabsf(a) >= lim;
+        int d = a > 0.f ? 1 : -1;
+        if (in && (!sharp || d != dir)) close();
+        if (sharp) {
+            if (!in) { in = true; dir = d; start = s; }
+            last = s;
+        }
+    }
+    if (in) close();
+    return out;
+}
+
+// For the debug log: the sharpest turn of the route over the next 150 m, as findTurns measures it.
+std::string turnDebug(const Route& r, float s0) {
+    float best = 0.f, bestS = 0.f;
+    for (float s = s0; s <= std::min(s0 + 150.f, r.length); s += 2.f) {
+        float a;
+        if (turnAt(r, s, &a, nullptr) && fabsf(a) > fabsf(best)) { best = a; bestS = s; }
+    }
+    char b[160];
+    snprintf(b, sizeof b, "sharpest turn in the next 150 m: %.0f deg %s at s=%.1f (a sign takes %.0f), route %.0f m",
+             fabsf(best) / kDeg, best > 0 ? "left" : "right", bestS, S.turnDegrees, r.length);
+    return b;
+}
+
+// A turn sign: the arrow upright `Height` above the turn, its face toward the driver coming up to it, its tip
+// pointing the way the route turns.
+bool poseSign(Placement& p) {
+    if (!modelReady(p.model)) return false;
+    V3 left = norm(cross(V3(0, 0, 1), p.fwd));
+    p.rot = orientation(p.dir > 0 ? left : -left, -p.fwd, p.model);
+    p.pos = p.road + V3(0, 0, S.signHeight) - p.rot.apply(g_models[p.model].anchor());
+    p.posed = true;
+    return true;
+}
+
+// The turns the game's own directions give between `lo` and `hi` along the minimap route: turn, U-turn and (with
+// Keep) keep left / right. Two the same way close together (a U-turn the game gives as two) are one sign, at the
+// first.
+std::vector<Turn> instructionTurns(const Route& r, float lo, float hi) {
+    std::vector<Turn> out;
+    for (const GpsInstruction& in : g_gpsInstr) {
+        if ((in.side != 1 && in.side != 2) || in.code == 0 || in.code == 7 || (in.code == 3 && !S.keepSigns)) continue;
+        float s, d;
+        project(r, in.at, &s, &d, lo - 50.f, hi + 50.f);
+        if (d > 5.f || s < lo || s > hi) continue;
+        Turn t;
+        t.s = t.from = t.to = s;
+        t.dir = in.side == 2 ? 1 : -1;
+        t.in = norm(flat(pointAt(r, s) - pointAt(r, std::max(0.f, s - S.turnLook))));
+        if (len(t.in) < 0.5f) continue;
+        out.push_back(t);
+    }
+    std::sort(out.begin(), out.end(), [](const Turn& a, const Turn& b) { return a.s < b.s; });
+    std::vector<Turn> merged;
+    for (const Turn& t : out) {
+        if (!merged.empty() && merged.back().dir == t.dir && t.s - merged.back().to < 2.f * S.turnLook) { merged.back().to = t.s; continue; }
+        merged.push_back(t);
+    }
+    return merged;
+}
+
+// Keeps a sign over each turn (from the game's directions, or the route's shape) from MinDistance to MaxDistance (plus
+// the speed lookahead) ahead of the car.
+void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, bool* spawned) {
+    std::vector<Turn> turns;
+    if (S.turnSigns) {
+        float lo = s0 + S.signMinDistance, hi = s0 + std::min(S.signMaxDistance + speedExtra, S.speedMaxDistance + 100.f);
+        if (S.signsFromGame && r.fromGps && g_gpsInstrOk) {
+            turns = instructionTurns(r, lo, hi);
+        } else {
+            // scanned wider than lo..hi, so a turn running over either end still has its whole stretch measured
+            for (const Turn& t : findTurns(r, lo - 2.f * S.turnLook, hi + 2.f * S.turnLook))
+                if (t.s >= lo && t.s <= hi) turns.push_back(t);
+        }
+    }
+    // each turn keeps the sign it had: the nearest one the same way within the turn's stretch (or 25 m), even one
+    // already fading out. A sign whose turn has moved (the route's end of it is measured again as the car comes
+    // closer) moves with it, instead of a second sign appearing.
+    auto turnPoint = [&](const Turn& t) {
+        V3 q = pointAt(r, t.s);
+        float gz; V3 n;
+        if (roadSurface(q, &gz, &n)) q.z = gz;
+        return q;
+    };
+    std::vector<int> owner(turns.size(), -1);
+    std::vector<bool> used(g_signs.size(), false);
+    for (size_t k = 0; k < turns.size(); k++) {
+        V3 c = pointAt(r, turns[k].s);
+        float reach = std::max(25.f, (turns[k].to - turns[k].from) * 0.5f + 10.f), best = reach;
+        for (size_t i = 0; i < g_signs.size(); i++) {
+            if (used[i] || g_signs[i].dir != turns[k].dir) continue;
+            float d = dist2d(c, g_signs[i].road);
+            if (d < best) { best = d; owner[k] = (int)i; }
+        }
+        if (owner[k] >= 0) used[owner[k]] = true;
+    }
+    for (size_t k = 0; k < turns.size(); k++) {
+        if (owner[k] < 0) continue;
+        Placement& p = g_signs[owner[k]];
+        p.s = turns[k].s;
+        p.leaving = false;
+        V3 c = pointAt(r, turns[k].s);
+        if (dist2d(c, p.road) > 2.f || len(turns[k].in - p.fwd) > 0.15f) {
+            p.road = turnPoint(turns[k]);
+            p.fwd = turns[k].in;
+            if (poseSign(p) && p.slot >= 0) setPose(g_pool[p.slot].e, p.pos, p.rot);
+        } else if (!p.posed) {
+            poseSign(p);
+        }
+    }
+    for (int i = (int)g_signs.size() - 1; i >= 0; i--) {
+        if (used[i] || g_signs[i].leaving) continue;
+        Placement& p = g_signs[i];
+        if (p.slot < 0 || !S.fade) { releasePlace(p, park); g_signs.erase(g_signs.begin() + i); }
+        else p.leaving = true;
+    }
+    for (size_t k = 0; k < turns.size(); k++) {
+        if (owner[k] >= 0) continue;
+        Placement p;
+        p.s = turns[k].s;
+        p.dir = turns[k].dir;
+        p.road = turnPoint(turns[k]);
+        p.fwd = turns[k].in;
+        p.up = V3(0, 0, 1);
+        poseSign(p);
+        g_signs.push_back(p);
+    }
+    showPlacements(g_signs, park, spawned);
 }
 
 // =========================================================================================== frame
@@ -1154,6 +1294,26 @@ bool gpsSlotFit(int i, const V3& ref, ULONGLONG now, float* end, uint32_t* count
 // The minimap's route into g_route. With a map waypoint: the slot whose route ends nearest it. Without one (a
 // mission's GPS route, say): the slot whose route starts nearest the car; its far end is the destination.
 // False: there is none (or it isn't readable): use the planner / road walker.
+
+// Reads the minimap route's instructions (g_gpsInstr) from slot `sl`, whose `count` route points are in `raw`.
+
+void readGpsInstructions(uint64_t sl, const std::vector<float>& raw, uint32_t count) {
+    g_gpsInstr.clear();
+    g_gpsInstrOk = false;
+    uint32_t live = 0, cap = 0;
+    uint64_t p = 0;
+    if (!readGameMemoryFast(sl + 0x80, &cap, 4) || !readGameMemoryFast(sl + 0x84, &live, 4) ||
+        !readGameMemoryFast(sl + 0x88, &p, 8) || !p || cap > 64 || live > cap)
+        return;
+    uint32_t d[64 * 4];
+    if (live && !readGameMemoryFast(p, d, live * 16)) return;
+    for (uint32_t i = 0; i < live; i++) {
+        uint32_t idx = d[i * 4], type = d[i * 4 + 1], code = d[i * 4 + 2], side = d[i * 4 + 3];
+        if (type != 2 || idx >= count) continue;
+        g_gpsInstr.push_back({V3(raw[idx * 4], raw[idx * 4 + 1], raw[idx * 4 + 2]), (int)code, (int)side});
+    }
+    g_gpsInstrOk = true;
+}
 bool updateGpsRoute(const V3& car, const V3& wp, bool hasWp, ULONGLONG now) {
     if (g_route.fromGps && g_route.pts.size() >= 2 && now - g_gpsReadAt < 250) return true;
     g_gpsReadAt = now;
@@ -1193,6 +1353,7 @@ bool updateGpsRoute(const V3& car, const V3& wp, bool hasWp, ULONGLONG now) {
         memcpy(&u, &raw[k], 4);
         sig = sig * 1000003ull ^ u;
     }
+    readGpsInstructions(sl, raw, bestCount);
     if (g_route.fromGps && sig == g_gpsSig && best == g_gpsSlot && g_route.pts.size() >= 2) return true;
     Route r;
     r.dest = wp;
@@ -1309,11 +1470,11 @@ void update() {
 
     if (dist2d(car, wp) < S.arriveDistance) { hideAll(park); g_status = "arrived"; return; }
 
-    // the pool: one object per frame at most (spawning waits a few frames). One arrow model is spawned ahead of
-    // need; the signs as placements ask for them, below.
+    // the pool: one object per frame at most (spawning waits a few frames), ahead of need: the arrows, and a few
+    // for turn signs
     bool spawned = false;
-    if (S.style == 0 || S.style == 1) {
-        int want = std::min(30, (int)ceilf(S.maxCount * 1.6f));
+    {
+        int want = std::min(30, (int)ceilf(S.maxCount * 1.6f)) + (S.turnSigns ? 3 : 0);
         if (countModel(0) < want && freeSlot(0) < 0) spawned = growPool(0, park);
         if (!modelReady(0)) { g_status = countModel(0) == 0 ? "spawning the arrow model" : "loading the model"; return; }
     }
@@ -1357,7 +1518,7 @@ void update() {
     g_speedExtra += (std::max(0.f, speed) * S.speedLookahead - g_speedExtra) * (1.f - expf(-dt * 1.5f));
     float maxDist = std::max(S.maxDistance, std::min(S.maxDistance + g_speedExtra, S.speedMaxDistance));
     int nominal = S.maxCount + (int)ceilf((maxDist - S.maxDistance) / S.spacing);
-    int maxCount = std::min(S.style == 2 ? kPoolMax : countModel(0) + 1, std::min(30, (int)ceilf(nominal * 1.6f)));
+    int maxCount = std::min(countModel(0) + 1, std::min(30, (int)ceilf(nominal * 1.6f)));
     float end = std::min(s0 + maxDist, r.endsAtDest ? r.length - 3.f : r.length - 1.f);
 
     // keep every arrow still on the route and in range (an arrow keeps its world position); one that is not
@@ -1372,25 +1533,6 @@ void update() {
             if (p.slot < 0 || !S.fade || pd > 2.f) { releasePlace(p, park); g_places.erase(g_places.begin() + i); }
             else p.leaving = true;
             continue;
-        }
-        if (S.style == 1) {  // a floating arrow re-aims as the route ahead of it changes
-            M3 old = p.rot;
-            orient(r, p);
-            if (len(p.rot.col(0) - old.col(0)) + len(p.rot.col(1) - old.col(1)) > 0.08f) {
-                if (posePlacement(p) && p.slot >= 0) setPose(g_pool[p.slot].e, p.pos, p.rot);
-            } else {
-                p.rot = old;  // too small a change to move it
-            }
-        } else if (S.style == 2) {  // a sign changes when the route ahead of it does (a new route, say)
-            int m = signModelFor(r, ps);
-            if (m != p.model) {
-                releasePlace(p, park);
-                p.model = m;
-                p.posed = false;
-                p.alpha = -1;
-                p.fade = 0.f;
-                if (m >= 0) { p.base = roadside(p.road, p.fwd, &p.edge); orient(r, p); posePlacement(p); }
-            }
         }
     }
     std::sort(g_places.begin(), g_places.end(), [](const Placement& a, const Placement& b) { return a.s < b.s; });
@@ -1427,42 +1569,14 @@ void update() {
     }
 
     lap(2);
-    // objects for placements that have none (nearest first); a sign model with no free object spawns one
-    for (auto& p : g_places) {
-        if (p.slot >= 0 || p.model < 0 || p.leaving) continue;
-        int i = freeSlot(p.model);
-        if (i < 0) {
-            if (S.style == 2 && !spawned) spawned = growPool(p.model, park);
-            continue;
-        }
-        if (!p.posed && !posePlacement(p)) continue;
-        Slot& sl = g_pool[i];
-        sl.owned = true;
-        p.slot = i;
-        p.alpha = -1;
-        setPose(sl.e, p.pos, p.rot);
-        if (!sl.shown) { ENTITY::SET_ENTITY_VISIBLE(sl.e, TRUE); sl.shown = true; }
-    }
+    // turn signs first (there are few, and they matter most), then objects for arrows that have none, nearest first
+    updateSigns(r, s0, g_speedExtra, park, &spawned);
+    for (auto& p : g_places) if (!p.posed && !p.leaving) posePlacement(p);
+    showPlacements(g_places, park, nullptr);
 
     lap(3);
-    // fade in when placed, out when leaving, over FadeTimeMs. Never left part see-through: the game draws a
-    // see-through prop dithered, and with DLSS / TAA that shimmers, worst when standing still.
-    float step = S.fade ? dt * 1000.f / S.fadeTimeMs : 1.f;
-    for (int i = (int)g_places.size() - 1; i >= 0; i--) {
-        Placement& p = g_places[i];
-        if (p.slot < 0) {
-            if (p.leaving) g_places.erase(g_places.begin() + i);
-            continue;
-        }
-        p.fade = clampf(p.fade + (p.leaving ? -step : step), 0.f, 1.f);
-        if (p.leaving && p.fade <= 0.f) { releasePlace(p, park); g_places.erase(g_places.begin() + i); continue; }
-        int alpha = (int)roundf(p.fade * 255.f);
-        if (alpha == p.alpha) continue;
-        Object e = g_pool[p.slot].e;
-        if (alpha >= 255) ENTITY::RESET_ENTITY_ALPHA(e);  // back to the ordinary opaque draw
-        else ENTITY::SET_ENTITY_ALPHA(e, alpha, FALSE);
-        p.alpha = alpha;
-    }
+    fadePlacements(g_places, dt, park);
+    fadePlacements(g_signs, dt, park);
 
     // glow on the nearest few
     if (S.glow) {
@@ -1473,23 +1587,23 @@ void update() {
             float dim = p.fade;
             if (dim < 0.02f) continue;
             lights++;
-            V3 l;
-            if (S.style == 0) l = p.road + p.up * (S.height + S.glowOffset + 0.3f);
-            else l = p.at - p.fwd * S.glowOffset;
+            V3 l = p.road + p.up * (S.height + S.glowOffset + 0.3f);
             GRAPHICS::DRAW_LIGHT_WITH_RANGE(toVec(l), S.glowR, S.glowG, S.glowB, S.glowRange, S.glowIntensity * dim);  // range, then intensity
         }
     }
     lap(4);
-    char st[200];
+    char signs[24] = "";
+    if (S.turnSigns) snprintf(signs, sizeof signs, ", %d turn signs", (int)g_signs.size());
+    char st[240];
     if (r.fromGps)
-        snprintf(st, sizeof(st), "minimap route (GPS slot %d): %.0f m, at %.0f m (%.1f m off), %d arrows, pool %d", g_gpsSlot,
-                 r.length, s0, off, (int)g_places.size(), (int)g_pool.size());
+        snprintf(st, sizeof(st), "minimap route (GPS slot %d): %.0f m, at %.0f m (%.1f m off), %d arrows%s, pool %d", g_gpsSlot,
+                 r.length, s0, off, (int)g_places.size(), signs, (int)g_pool.size());
     else if (r.fromGame)
-        snprintf(st, sizeof(st), "game route %d: %.0f m, at %.0f m (%.1f m off), %d arrows, pool %d, read %.2f ms%s", g_simShown, r.length, s0,
-                 off, (int)g_places.size(), (int)g_pool.size(), g_buildMs, g_simPending >= 0 ? ", new one asked for" : "");
+        snprintf(st, sizeof(st), "game route %d: %.0f m, at %.0f m (%.1f m off), %d arrows%s, pool %d, read %.2f ms%s", g_simShown, r.length, s0,
+                 off, (int)g_places.size(), signs, (int)g_pool.size(), g_buildMs, g_simPending >= 0 ? ", new one asked for" : "");
     else
-        snprintf(st, sizeof(st), "walked route %.0f m (%d nodes%s), at %.0f m, %d arrows, pool %d, walk %.2f ms",
-                 r.length, r.steps, r.endsAtDest ? ", reaches the waypoint" : "", s0, (int)g_places.size(), (int)g_pool.size(), g_buildMs);
+        snprintf(st, sizeof(st), "walked route %.0f m (%d nodes%s), at %.0f m, %d arrows%s, pool %d, walk %.2f ms",
+                 r.length, r.steps, r.endsAtDest ? ", reaches the waypoint" : "", s0, (int)g_places.size(), signs, (int)g_pool.size(), g_buildMs);
     g_status = st;
 }
 
@@ -1598,6 +1712,25 @@ void scriptMain() {
                          p.pos.x, p.pos.y, p.pos.z, at.x, at.y, at.z, p.slot, p.alpha,
                          p.slot >= 0 ? ENTITY::GET_ENTITY_ALPHA(g_pool[p.slot].e) : -1,
                          p.slot >= 0 ? (int)ENTITY::DOES_ENTITY_EXIST(g_pool[p.slot].e) : -1);
+                }
+                for (size_t i = 0; i < g_signs.size(); i++) {
+                    const Placement& p = g_signs[i];
+                    logf("  turn sign %d: %s turn at s=%.1f (car at %.1f), pos (%.1f %.1f %.1f), slot %d, alpha %d, leaving %d",
+                         (int)i, p.dir > 0 ? "left" : "right", p.s, g_s0, p.pos.x, p.pos.y, p.pos.z, p.slot, p.alpha, (int)p.leaving);
+                }
+                if (g_route.pts.size() >= 2) logf("  %s", turnDebug(g_route, g_s0).c_str());
+                if (g_route.fromGps && g_gpsInstrOk) {
+                    std::string s = "  game directions:";
+                    for (const GpsInstruction& in : g_gpsInstr) {
+                        static const char* kinds[] = {"straight", "1?", "turn", "keep", "turn (4)", "turn (5)", "U-turn", "arrive"};
+                        float at, d;
+                        project(g_route, in.at, &at, &d);
+                        char b[64];
+                        snprintf(b, sizeof b, " %s%s at %.0f m;", in.code >= 0 && in.code < 8 ? kinds[in.code] : "?",
+                                 in.side == 2 ? " left" : in.side == 1 ? " right" : "", at - g_s0);
+                        s += b;
+                    }
+                    logf("%s", s.c_str());
                 }
             }
         }

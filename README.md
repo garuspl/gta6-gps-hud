@@ -14,8 +14,8 @@ turn, junction and highway ramp.
 - ➡️ **Tighter arrows through bends.** Arrows close up in curves, so the chain follows the corner
   instead of cutting across it, while straights keep the normal spacing.
 - 🏎️ **Looks further ahead the faster you drive**, so you see the turn before you miss it.
-- 🪧 **Three styles:** flat arrows on the road (the default), one arrow floating above the road that turns
-  toward the next bend, or the game's yellow road signs at the roadside (turn left / right, curve, straight on).
+- 🪧 **Floating signs at every turn.** Wherever the game's own directions say turn, keep left / right or make a
+  U-turn, one more chevron hovers high above the junction, facing you like a road sign and pointing the way.
 - ✨ **Fades in and out smoothly** as you drive along the route.
 - ⌨️ **F7** toggles the HUD. Everything else can be changed in `GpsArrows.ini`, and saving the file
   applies the change in game within a second.
@@ -41,7 +41,7 @@ The most useful keys in `GpsArrows.ini` (each one is explained in the file):
 | --- | --- | --- |
 | `[General] ToggleKey` | `F7` | Turns the HUD on and off |
 | `[General] RoadVehiclesOnly` | `1` | Hides the arrows outside cars, bikes and trucks |
-| `[Arrows] Style` | `Road` | `Road`, `Floating` or `Signs` |
+| `[TurnSigns] Enabled` | `1` | The floating chevron above turns; `Keep=0` leaves out keep left / right, `Height` sets how high |
 | `[Arrows] Spacing` | `12` | Metres between arrows |
 | `[Arrows] MaxDistance` | `65` | How far ahead the arrows reach (plus `SpeedLookahead` seconds of driving) |
 | `[Arrows] Highlight` | `1` | The glow; `HighlightColor` and `HighlightBrightness` set its look |
