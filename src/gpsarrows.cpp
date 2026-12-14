@@ -691,12 +691,17 @@ void hideSlot(Slot& s, const V3& parkNear) {
     s.shown = false;
 }
 
-void prepareObject(Object o, const V3& park, int) {
-    if (S.tint >= 0) OBJECT::SET_OBJECT_TINT_INDEX(o, S.tint);
-    // GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY (0xD770CEF9B796C4AF: entity, on, colour): sets the entity's highlight
-    // render flag and the game's single highlight colour (floats, kept as given)
+// GRAPHICS::_SET_HIGHLIGHT_FOR_ENTITY (0xD770CEF9B796C4AF: entity, on, colour): sets the entity's highlight render flag
+// and the game's single highlight colour (floats, kept as given). Pooled objects were seen losing it (hidden, shown
+// again, alpha reset), so it is set again each time an object is shown and when its fade-in ends.
+void applyHighlight(Object o) {
     float k = S.hlBright / 255.f;
     vh::invoke<void>(0xD770CEF9B796C4AFull, o, S.highlight, toVec(V3(S.hlR * k, S.hlG * k, S.hlB * k)));
+}
+
+void prepareObject(Object o, const V3& park, int) {
+    if (S.tint >= 0) OBJECT::SET_OBJECT_TINT_INDEX(o, S.tint);
+    applyHighlight(o);
     if (S.lightIntensity > 0.f) {  // the model's own lights (if it has any), recoloured and brightened
         // 0xE2F865451423ED79 is ENTITY::SET_ENTITY_LIGHTS; its flag means "lights off" (FALSE: on)
         ENTITY::_SET_ENTITY_LIGHTS_ENABLED(o, FALSE);
@@ -935,6 +940,7 @@ void showPlacements(std::vector<Placement>& list, const V3& park, bool* spawned)
         p.alpha = -1;
         setPose(sl.e, p.pos, p.rot);
         if (!sl.shown) { ENTITY::SET_ENTITY_VISIBLE(sl.e, TRUE); sl.shown = true; }
+        applyHighlight(sl.e);
     }
 }
 
@@ -953,7 +959,7 @@ void fadePlacements(std::vector<Placement>& list, float dt, const V3& park) {
         int alpha = (int)roundf(p.fade * 255.f);
         if (alpha == p.alpha) continue;
         Object e = g_pool[p.slot].e;
-        if (alpha >= 255) ENTITY::RESET_ENTITY_ALPHA(e);  // back to the ordinary opaque draw
+        if (alpha >= 255) { ENTITY::RESET_ENTITY_ALPHA(e); applyHighlight(e); }  // back to the ordinary opaque draw
         else ENTITY::SET_ENTITY_ALPHA(e, alpha, FALSE);
         p.alpha = alpha;
     }
