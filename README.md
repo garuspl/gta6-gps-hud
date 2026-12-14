@@ -3,6 +3,8 @@
 **Stop squinting at the minimap.** GPS HUD paints your route right onto the streets of Vice City: a trail of
 glowing chevrons on the road ahead that shows you where to go, through every turn, junction and highway ramp.
 
+![A pink race chevron floating above a right turn, with smaller chevrons on the road leading into it](docs/screenshot.jpg)
+
 - 🧭 **Always matches your minimap.** The arrows follow the same route your GPS shows, whether you've set
   a waypoint yourself or you're heading to a mission objective.
 - 🏁 **Looks like part of the game.** The arrows are the same glowing chevrons you drive through in races,
