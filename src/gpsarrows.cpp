@@ -9,13 +9,10 @@
 // The arrows can glow (the game's object highlight), and the nearest few can light the road around them with a
 // light drawn by DRAW_LIGHT_WITH_RANGE ([Arrows] Glow, GPS HUD's orange glow).
 //
-// The route: the minimap's own GPS route, read from the game's GPS slots (Source=Gps). Without one, the game's
-// planner (_SIMULATED_ROUTE_CREATE and an unnamed native that reads a point along it, see below); if that fails too,
-// the plugin walks the road nodes toward the waypoint (Source=Game / Walk start lower down that list).
+// The route: only ever the minimap's own GPS route, read from the game's GPS slots. Without one, nothing is shown.
 //
 // Facts this relies on, checked in game on 2026-12-11 (build 1.0.2.1, ViceHook 0.6.0):
 //   - SET_ENTITY_ROTATION takes radians; rotation (x, y, z) builds Rz(z)*Rx(x)*Ry(y) (checked at run time too)
-//   - FAVOUR_DIRECTION cells: pos, desired pos, n, Vector3* out, float* heading (radians), flags, z tolerance
 //   - GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD(pos, float*, Vector3*) and GET_MODEL_DIMENSIONS(key, min*, max*) work
 //   - DELETE_OBJECT / DELETE_ENTITY do not remove a spawned object, so objects are pooled, hidden when unused, and
 //     their references are kept in %TEMP%\GpsArrows.pool so a reload (VISE hot reload, or an edit of
@@ -131,17 +128,6 @@ bool groundAt(float x, float y, float zFrom, float* z, V3* n) {
     return true;
 }
 
-// nth closest road node to pos, favouring the direction of `toward`
-bool roadNode(const V3& pos, const V3& toward, int n, V3* out, float* heading) {
-    Buf op, oh;
-    uint64_t* r = raw(0x9F9D0EB5D053DCA5ull,
-                      {xy(pos.x, pos.y), fc(pos.z), xy(toward.x, toward.y), fc(toward.z), (uint64_t)n, op.p(), oh.p(), 0, fc(3.f)});
-    if ((r[0] & 0xFF) == 0) return false;
-    *out = V3(op.f(0), op.f(1), op.f(2));
-    *heading = oh.f(0);
-    return out->x != 0.f || out->y != 0.f;
-}
-
 bool modelDims(uint64_t key, V3* mn, V3* mx) {
     Buf a, b;
     raw(0x2FAB58182347222Aull, {key, a.p(), b.p()});  // GET_MODEL_DIMENSIONS
@@ -204,14 +190,7 @@ struct Settings {
     bool debug = false;
     bool roadOnly = true;  // hide in boats, jet skis, helicopters, planes and trains
     // route
-    bool gameRoute = true;  // the game's route planner; false: walk the road nodes
-    int routeSource = 2;    // 2: the minimap's own route (planner, then walker, when it has none); 1: the planner; 0: walk
-    int refreshMs = 250;
-    float rebuildDistance = 5.f;
-    float nodeStep = 12.f;
-    float routeLength = 260.f;
     float arriveDistance = 20.f;
-    float goalWeight = 1.0f, turnWeight = 0.5f;
     // objects
     std::string modelName = "le_led_chevron";
     uint64_t modelKey = 0;
@@ -290,14 +269,8 @@ const char* kDefaultIni =
     "RoadVehiclesOnly=1      ; hide the arrows in boats, jet skis, helicopters, planes and trains\n"
     "\n"
     "[Route]\n"
-    "Source=Gps              ; Gps: the minimap's own route (else Game). Game: the game's route planner. Walk: walk the road nodes\n"
-    "RefreshMs=250           ; Walk only, from here to TurnWeight\n"
-    "RebuildDistance=5       ; metres driven before the route is walked again\n"
-    "NodeStep=12             ; metres between road nodes when walking the road toward the waypoint\n"
-    "Length=260              ; how far ahead the route is walked\n"
+    "; the arrows follow the minimap's own GPS route, and only that: with none, they hide\n"
     "ArriveDistance=20       ; hide the arrows this close to the waypoint\n"
-    "GoalWeight=1.0          ; how strongly a junction turn toward the waypoint is preferred\n"
-    "TurnWeight=0.5          ; how strongly staying on the road is preferred (per radian of turn)\n"
     "\n"
     "[Arrows]\n"
     "Model=le_led_chevron    ; the arrow model (a real prop in the world)\n"
@@ -392,18 +365,7 @@ void loadSettings() {
     S.debug = iniI("General", "Debug", 0) != 0;
     S.roadOnly = iniI("General", "RoadVehiclesOnly", 1) != 0;
 
-    {
-        std::string src = iniStr("Route", "Source", "Gps");
-        S.routeSource = _stricmp(src.c_str(), "Walk") == 0 ? 0 : _stricmp(src.c_str(), "Game") == 0 ? 1 : 2;
-        S.gameRoute = S.routeSource != 0;
-    }
-    S.refreshMs = std::max(50, iniI("Route", "RefreshMs", S.refreshMs));
-    S.rebuildDistance = std::max(0.f, iniF("Route", "RebuildDistance", S.rebuildDistance));
-    S.nodeStep = clampf(iniF("Route", "NodeStep", S.nodeStep), 5.f, 40.f);
-    S.routeLength = clampf(iniF("Route", "Length", S.routeLength), 50.f, 600.f);
     S.arriveDistance = iniF("Route", "ArriveDistance", S.arriveDistance);
-    S.goalWeight = iniF("Route", "GoalWeight", S.goalWeight);
-    S.turnWeight = iniF("Route", "TurnWeight", S.turnWeight);
 
     if (modelKeyOf("prop_am_ic_cr_arrow_1") != 0xCD9410AF4AF8A0C9ull)
         logf("BUG: the model-name hash is wrong (give each model's key in the .ini)");
@@ -485,13 +447,10 @@ struct Route {
     std::vector<float> cum;
     float length = 0;
     bool endsAtDest = false;
-    bool fromGame = false;
-    bool fromGps = false;  // the minimap's own route (Source=Gps)
+    bool fromGps = false;  // read from the minimap (an empty Route: none)
     bool toWaypoint = true; // to the map waypoint (else the game's own route: a mission's, say)
     V3 dest;
-    int steps = 0;
     int id = 0;
-    std::string why;  // when there is no route
 };
 
 V3 pointAt(const Route& r, float s) {
@@ -536,147 +495,6 @@ void project(const Route& r, const V3& p, float* s, float* off, float sFrom = -1
 }
 
 int g_routeId = 0;
-
-// ------------------------------------------------------------------ the game's own route planner
-// _SIMULATED_ROUTE_CREATE(from, to) plans a road route; 0xC192853F65E4A3DC(route, t, Vector3* pos, Vector3* dir)
-// gives the point at t (0..1) along it (found 2026-12-11: t is a fraction, 0.001 is about a metre on a 1 km route).
-const uint64_t kSimCreate = 0x547C02B702A44CA5ull, kSimDelete = 0x04D9119AB6F82F1Bull, kSimExists = 0x7280A1F49A57E694ull,
-               kSimLoaded = 0xC3486628DBF6EAFBull, kSimAt = 0xC192853F65E4A3DCull;
-
-int simCreate(const V3& from, const V3& to) {
-    return (int)(uint32_t)raw(kSimCreate, {xy(from.x, from.y), fc(from.z), xy(to.x, to.y), fc(to.z)})[0];
-}
-void simDelete(int id) { if (id >= 0) raw(kSimDelete, {(uint64_t)(uint32_t)id}); }
-bool simLoaded(int id) { return (raw(kSimLoaded, {(uint64_t)(uint32_t)id})[0] & 0xFF) != 0; }
-V3 simAt(int id, float t) {
-    Buf a, b;
-    raw(kSimAt, {(uint64_t)(uint32_t)id, fc(t), a.p(), b.p()});
-    return V3(a.f(0), a.f(1), a.f(2));
-}
-
-std::string routeFilePath() {
-    char t[MAX_PATH];
-    GetTempPathA(MAX_PATH, t);
-    return std::string(t) + "GpsArrows.route";
-}
-// the route ids this plugin holds, so a reload can free the ones the previous load left
-void saveRouteIds(int a, int b) {
-    FILE* f = fopen(routeFilePath().c_str(), "w");
-    if (f) { fprintf(f, "%d %d\n", a, b); fclose(f); }
-}
-void freeLeftRoutes() {
-    FILE* f = fopen(routeFilePath().c_str(), "r");
-    if (!f) return;
-    int a = -1, b = -1;
-    if (fscanf(f, "%d %d", &a, &b) >= 1) {
-        for (int id : {a, b})
-            if (id >= 0 && (raw(kSimExists, {(uint64_t)(uint32_t)id})[0] & 0xFF)) { simDelete(id); logf("freed route %d left by the last load", id); }
-    }
-    fclose(f);
-    remove(routeFilePath().c_str());
-}
-
-// Reads a loaded game route into a Route: a rough pass for the length, then points about every 2.5 m.
-Route sampleSimRoute(int id, const V3& wp, const V3* lead) {
-    Route r;
-    r.dest = wp;
-    if (lead) r.pts.push_back(*lead);  // the car, when the route was planned from the road ahead of it
-    const int rough = 200;
-    float L = 0.f;
-    V3 prev = simAt(id, 0.f);
-    for (int i = 1; i <= rough; i++) { V3 q = simAt(id, i / (float)rough); L += dist2d(prev, q); prev = q; }
-    if (L < 1.f) { r.why = "the game's route is empty"; return r; }
-    int n = std::max(20, std::min(6000, (int)ceilf(L / 2.5f)));
-    r.pts.reserve(n + 40);
-    if (lead) {  // fill the piece from the car to the route's start
-        V3 s = simAt(id, 0.f);
-        int k = (int)(dist2d(*lead, s) / 2.5f);
-        for (int i = 1; i < k; i++) r.pts.push_back(lerp(*lead, s, i / (float)k));
-    }
-    for (int i = 0; i <= n; i++) {
-        V3 q = simAt(id, i / (float)n);
-        if (!r.pts.empty() && dist2d(r.pts.back(), q) < 0.05f) continue;
-        r.pts.push_back(q);
-    }
-    if (r.pts.size() < 2) { r.why = "the game's route is empty"; r.pts.clear(); return r; }
-    r.cum.assign(r.pts.size(), 0.f);
-    for (size_t i = 1; i < r.pts.size(); i++) r.cum[i] = r.cum[i - 1] + dist2d(r.pts[i - 1], r.pts[i]);
-    r.length = r.cum.back();
-    r.endsAtDest = true;
-    r.fromGame = true;
-    r.steps = (int)r.pts.size();
-    r.id = ++g_routeId;
-    return r;
-}
-
-// Walks the road nodes from the car toward the waypoint.
-Route buildRoute(const V3& car, const V3& carFwd, const V3& wp) {
-    Route r;
-    r.dest = wp;
-    std::vector<V3> pts;
-    pts.push_back(car);
-    V3 cur = car, dir = norm(flat(carFwd));
-    if (len(dir) < 0.5f) dir = norm(flat(wp - car));
-    float walked = 0.f;
-    const float S0 = S.nodeStep;
-    const float maxTurnCos = cosf(110.f * kDeg);
-    for (int step = 0; step < 80 && walked < S.routeLength; step++) {
-        r.steps++;
-        V3 toWp = norm(flat(wp - cur));
-        if (dist2d(cur, wp) < S0 * 1.5f) {
-            pts.push_back(V3(wp.x, wp.y, cur.z));
-            r.endsAtDest = true;
-            break;
-        }
-        V3 probe = cur + dir * S0;
-        V3 bestP; float bestScore = 1e30f; bool found = false;
-        for (int n = 1; n <= 6; n++) {
-            V3 node; float h;
-            if (!roadNode(probe, probe + dir * 30.f, n, &node, &h)) break;
-            V3 d = flat(node - cur);
-            float L = len(d);
-            if (L < S0 * 0.35f || L > S0 * 2.6f) continue;
-            if (fabsf(node.z - cur.z) > 2.f + L * 0.25f) continue;  // a bridge over or a road under
-            V3 nd = d * (1.f / L);
-            float c = dot(nd, dir);
-            if (c < maxTurnCos) continue;
-            bool back = false;  // never walk back onto the route already walked
-            for (size_t i = 0; i + 1 < pts.size(); i++) if (dist2d(pts[i], node) < S0 * 0.5f) { back = true; break; }
-            if (back) continue;
-            float turn = acosf(clampf(c, -1.f, 1.f));
-            float score = turn * S.turnWeight - dot(nd, toWp) * S.goalWeight + fabsf(L - S0) / S0 * 0.2f;
-            if (score < bestScore) { bestScore = score; bestP = node; found = true; }
-        }
-        if (!found) { if (pts.size() < 2) r.why = "no road found ahead"; break; }
-        V3 nd = norm(flat(bestP - cur));
-        walked += dist2d(cur, bestP);
-        pts.push_back(bestP);
-        cur = bestP;
-        dir = nd;
-    }
-    if (pts.size() < 2) { if (r.why.empty()) r.why = "no road nodes"; return r; }
-
-    // split long pieces, then round the corners a little (Chaikin), as GPS HUD does
-    std::vector<V3> dense;
-    for (size_t i = 0; i + 1 < pts.size(); i++) {
-        int pieces = std::max(1, (int)ceilf(dist2d(pts[i], pts[i + 1]) / 4.f));
-        for (int k = 0; k < pieces; k++) dense.push_back(lerp(pts[i], pts[i + 1], k / (float)pieces));
-    }
-    dense.push_back(pts.back());
-    for (int pass = 0; pass < 2 && dense.size() >= 3; pass++) {
-        std::vector<V3> o;
-        o.push_back(dense.front());
-        for (size_t i = 0; i + 1 < dense.size(); i++) { o.push_back(lerp(dense[i], dense[i + 1], 0.25f)); o.push_back(lerp(dense[i], dense[i + 1], 0.75f)); }
-        o.push_back(dense.back());
-        dense.swap(o);
-    }
-    r.pts = dense;
-    r.cum.assign(r.pts.size(), 0.f);
-    for (size_t i = 1; i < r.pts.size(); i++) r.cum[i] = r.cum[i - 1] + dist2d(r.pts[i - 1], r.pts[i]);
-    r.length = r.cum.back();
-    r.id = ++g_routeId;
-    return r;
-}
 
 // =========================================================================================== objects
 
@@ -824,9 +642,6 @@ M3 orientationFor(const V3& T, const V3& F, const ModelInfo& mi) {
     M3 world = M3::cols(t, f, cross(t, f));
     M3 local = M3::cols(mi.tip, mi.face, cross(mi.tip, mi.face));
     return world.mul(local.transpose());
-}
-M3 orientation(const V3& T, const V3& F, int model) {
-    return orientationFor(T, F, g_models[model]);
 }
 
 void setPose(Object e, const V3& pos, const M3& R) {
@@ -1314,104 +1129,13 @@ void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, boo
 // =========================================================================================== frame
 
 Route g_route;
-ULONGLONG g_lastBuild = 0;
-V3 g_lastBuildPos;
 float g_speedExtra = 0.f;
 float g_speedSmooth = 0.f;  // the car's speed, smoothed (m/s)
 std::atomic<bool> g_toggle{false}, g_debugToggle{false};  // set by onKey (another thread)
 std::string g_status;
 float g_s0 = 0.f;
-double g_buildMs = 0;
 
-// the game's route: the one shown (its points are in g_route) and the one asked for that has not loaded yet
-int g_simShown = -1, g_simPending = -1;
-ULONGLONG g_simAskedAt = 0;
-V3 g_simAskWp;
-bool g_simHasLead = false;  // the pending route starts at the road ahead of the car; g_simLeadCar is the car then
-V3 g_simLeadCar;
-bool g_simFailed = false;  // walk the roads instead, until the waypoint moves or 3 s pass
-bool g_offRoute = false;
-
-void dropGameRoutes() {
-    if (g_simShown < 0 && g_simPending < 0) return;
-    simDelete(g_simShown);
-    simDelete(g_simPending);
-    g_simShown = g_simPending = -1;
-    saveRouteIds(-1, -1);
-}
-
-// Asks for a new game route when needed and takes it once it has loaded. False: use the road walker this frame.
-bool updateGameRoute(const V3& car, const V3& carFwd, float speed, const V3& wp, ULONGLONG now) {
-    // after a failure, ask again when the waypoint moves, or every 3 s (the game may not have the road nodes
-    // around the car loaded yet: then the planner returns nothing, though the minimap's GPS has a route)
-    if (g_simFailed && (dist2d(wp, g_simAskWp) > 5.f || now - g_simAskedAt > 3000)) g_simFailed = false;
-    if (g_simFailed) return false;
-    bool wpMoved = dist2d(wp, g_simAskWp) > 5.f;
-    bool have = g_simShown >= 0 && g_route.fromGame && g_route.pts.size() >= 2;
-    if (g_simPending < 0 && (!have || wpMoved || (g_offRoute && now - g_simAskedAt > 1500))) {
-        V3 to = wp;
-        float gz; V3 n;
-        if (groundAt(wp.x, wp.y, 1000.f, &gz, &n)) to.z = gz;
-        // the planner ignores which way the car faces: when moving, plan from the road ahead, so the route
-        // doesn't start with a U-turn behind the car (the game's GPS doesn't either)
-        V3 from = car;
-        g_simHasLead = false;
-        V3 f = norm(flat(carFwd));
-        if (speed > 3.f && len(f) > 0.5f) {
-            float lead = clampf(speed * 1.5f, 15.f, 50.f);
-            V3 probe = car + f * lead, node;
-            float h;
-            if (roadNode(probe, probe + f * 30.f, 1, &node, &h)) {
-                V3 d = flat(node - car);
-                float L = len(d);
-                if (L > 8.f && L < lead + 25.f && dot(d * (1.f / L), f) > 0.8f && fabsf(node.z - car.z) < 3.f + 0.2f * L) {
-                    from = node;
-                    g_simHasLead = true;
-                    g_simLeadCar = car;
-                }
-            }
-        }
-        g_simPending = simCreate(from, to);
-        g_simAskedAt = now;
-        g_simAskWp = wp;
-        g_offRoute = false;
-        saveRouteIds(g_simShown, g_simPending);
-        if (S.debug)
-            logf("asked the game for a route (%d) from (%.0f %.0f)%s to (%.0f %.0f)", g_simPending, from.x, from.y,
-                 g_simHasLead ? " on the road ahead" : "", to.x, to.y);
-    }
-    if (g_simPending >= 0) {
-        if (simLoaded(g_simPending)) {
-            LARGE_INTEGER a, b, fq;
-            QueryPerformanceCounter(&a);
-            Route nr = sampleSimRoute(g_simPending, g_simAskWp, g_simHasLead ? &g_simLeadCar : nullptr);
-            QueryPerformanceCounter(&b);
-            QueryPerformanceFrequency(&fq);
-            g_buildMs = (b.QuadPart - a.QuadPart) * 1000.0 / fq.QuadPart;
-            if (nr.pts.size() >= 2) {
-                simDelete(g_simShown);
-                g_simShown = g_simPending;
-                g_route = nr;
-                if (S.debug) logf("game route %d: %.0f m, %d points, read in %.2f ms", g_simShown, nr.length, (int)nr.pts.size(), g_buildMs);
-            } else {
-                simDelete(g_simPending);
-                logf("the game's route came back empty: walking the roads to this waypoint");
-                g_simFailed = true;
-            }
-            g_simPending = -1;
-            saveRouteIds(g_simShown, -1);
-        } else if (now - g_simAskedAt > 5000) {
-            simDelete(g_simPending);
-            g_simPending = -1;
-            saveRouteIds(g_simShown, -1);
-            if (!have) { logf("the game's route did not load in 5 s: walking the roads to this waypoint"); g_simFailed = true; }
-        }
-    }
-    if (g_simFailed) return false;
-    return true;
-}
-
-// ------------------------------------------------------------------ the minimap's own GPS route (Source=Gps)
+// ------------------------------------------------------------------ the minimap's own GPS route
 // Read straight from the GPS manager (build 1.0.2.1, from _GET_POINT_OF_ROUTE_IN_GPS_SLOT's code): the pointer at
 // image + 0x7BC7E88, its slot array at +0x30, 0x2FB90 bytes a slot; in a slot the point count (dword) at +0x10 and
 // the points (16 bytes: x, y, z, w) from +0xA0 on, the route's length (float) at +0x2FA78. The waypoint's route is
@@ -1547,9 +1271,7 @@ bool updateGpsRoute(const V3& car, const V3& wp, bool hasWp, ULONGLONG now) {
     if (!hasWp) r.dest = r.pts.back();
     r.toWaypoint = hasWp;
     r.endsAtDest = true;
-    r.fromGame = true;
     r.fromGps = true;
-    r.steps = (int)r.pts.size();
     r.id = ++g_routeId;
     // logged when new: another slot, another end, or longer than the last one less what was driven (a reroute)
     bool first = !g_route.fromGps || best != g_gpsSlot || dist2d(g_route.pts.back(), r.pts.back()) > 1.f ||
@@ -1613,33 +1335,24 @@ void update() {
     if (!shouldShow(&veh, &why)) {
         hideAll(park);
         g_route = Route();
-        dropGameRoutes();
-        g_simAskWp = V3(1e9f, 1e9f, 0);
-        g_simFailed = false;
         g_status = why;
         return;
     }
     lapStart();
     ULONGLONG now = GetTickCount64();
     V3 car = fromVec(ENTITY::GET_ENTITY_COORDS(veh, FALSE));
-    V3 carFwd = fromVec(ENTITY::GET_ENTITY_FORWARD_VECTOR(veh));
     // the map waypoint; without one, the minimap's GPS route if there is one (a mission's destination, say)
     bool hasWp = HUD::IS_WAYPOINT_ACTIVE();
     V3 wp = hasWp ? fromVec(MAP::_GET_WAYPOINT_COORDS()) : V3();
     park = car;
-    bool gps = S.routeSource == 2 && updateGpsRoute(car, wp, hasWp, now);
-    if (!hasWp) {
-        if (!gps) {
-            hideAll(park);
-            g_route = Route();
-            dropGameRoutes();
-            g_simAskWp = V3(1e9f, 1e9f, 0);
-            g_simFailed = false;
-            g_status = S.routeSource == 2 ? "no waypoint or GPS route" : "no waypoint";
-            return;
-        }
-        wp = g_route.dest;
+    // only ever the minimap's route: the arrows show what the game shows, or nothing
+    if (!updateGpsRoute(car, wp, hasWp, now)) {
+        hideAll(park);
+        g_route = Route();
+        g_status = hasWp ? "no minimap route to the waypoint" : "no waypoint or GPS route";
+        return;
     }
+    if (!hasWp) wp = g_route.dest;
 
     if (dist2d(car, wp) < S.arriveDistance) { hideAll(park); g_status = "arrived"; return; }
 
@@ -1655,28 +1368,6 @@ void update() {
         }
     }
 
-    if (gps) dropGameRoutes();  // the planner's routes aren't needed while the minimap's is there
-    else if (g_route.fromGps) g_route = Route();
-    bool game = gps || (S.gameRoute && updateGameRoute(car, carFwd, ENTITY::GET_ENTITY_SPEED(veh), wp, now));
-    if (!game && g_route.fromGame) g_route = Route();
-    // walk the road again when the car has moved or the route ran short
-    bool due = g_route.pts.size() < 2 ? now - g_lastBuild > 300 : now - g_lastBuild >= (ULONGLONG)S.refreshMs &&
-              (dist2d(car, g_lastBuildPos) >= S.rebuildDistance || now - g_lastBuild > 1500);
-    if (!game && due) {
-        LARGE_INTEGER a, b, fq;
-        QueryPerformanceCounter(&a);
-        g_route = buildRoute(car, carFwd, wp);
-        QueryPerformanceCounter(&b);
-        QueryPerformanceFrequency(&fq);
-        g_buildMs = (b.QuadPart - a.QuadPart) * 1000.0 / fq.QuadPart;
-        g_lastBuild = now;
-        g_lastBuildPos = car;
-    }
-    if (g_route.pts.size() < 2) {
-        hideAll(park);
-        g_status = game ? "waiting for the game's route" : "no route: " + g_route.why;
-        return;
-    }
     const Route& r = g_route;
     lap(0);
 
@@ -1687,7 +1378,7 @@ void update() {
     if (r.id != s0Route || off > 20.f) project(r, car, &s0, &off);
     s0Route = r.id;
     g_s0 = s0;
-    if (off > 20.f) { g_lastBuild = 0; g_offRoute = true; g_status = "off the route"; hideAll(park); return; }
+    if (off > 20.f) { g_status = "off the route"; hideAll(park); return; }
 
     float dt = clampf(MISC::GET_FRAME_TIME(), 0.f, 0.2f);
     float speed = ENTITY::GET_ENTITY_SPEED(veh);
@@ -1784,15 +1475,8 @@ void update() {
     if (!g_liveMarkers.empty()) snprintf(marks, sizeof marks, ", %d markers", (int)g_liveMarkers.size());
     strncat(signs, marks, sizeof signs - strlen(signs) - 1);
     char st[240];
-    if (r.fromGps)
-        snprintf(st, sizeof(st), "minimap route (GPS slot %d): %.0f m, at %.0f m (%.1f m off), %d arrows every %.0f m%s, pool %d", g_gpsSlot,
+    snprintf(st, sizeof(st), "minimap route (GPS slot %d): %.0f m, at %.0f m (%.1f m off), %d arrows every %.0f m%s, pool %d", g_gpsSlot,
                  r.length, s0, off, (int)g_places.size(), g_spacing, signs, (int)g_pool.size());
-    else if (r.fromGame)
-        snprintf(st, sizeof(st), "game route %d: %.0f m, at %.0f m (%.1f m off), %d arrows%s, pool %d, read %.2f ms%s", g_simShown, r.length, s0,
-                 off, (int)g_places.size(), signs, (int)g_pool.size(), g_buildMs, g_simPending >= 0 ? ", new one asked for" : "");
-    else
-        snprintf(st, sizeof(st), "walked route %.0f m (%d nodes%s), at %.0f m, %d arrows%s, pool %d, walk %.2f ms",
-                 r.length, r.steps, r.endsAtDest ? ", reaches the waypoint" : "", s0, (int)g_places.size(), signs, (int)g_pool.size(), g_buildMs);
     g_status = st;
 }
 
@@ -1814,10 +1498,7 @@ void reloadSettings() {
     Ped me = PLAYER::PLAYER_PED_ID();
     V3 park = me.valid() ? fromVec(ENTITY::GET_ENTITY_COORDS(me, FALSE)) : V3();
     hideAll(park);
-    dropGameRoutes();
     g_route = Route();
-    g_simAskWp = V3(1e9f, 1e9f, 0);
-    g_simFailed = false;
     if (!g_pool.empty() || !g_spare.empty()) savePool();
     g_pool.clear();
     g_spare.clear();
@@ -1846,7 +1527,6 @@ void scriptMain() {
         if (!adopted && me.valid()) {
             adoptPool(fromVec(ENTITY::GET_ENTITY_COORDS(me, FALSE)));
             removeLeftMarkers();
-            freeLeftRoutes();
             adopted = true;
         }
         if (g_toggle) {
