@@ -1,25 +1,25 @@
 # GPS HUD for GTA VI
 
-**Stop squinting at the minimap.** This mod paints your GPS route onto the streets of Vice City:
-a chain of the game's own glowing race chevrons on the road ahead, following the minimap's route
-through every turn, junction and highway ramp.
+**Stop squinting at the minimap.** GPS HUD paints your route right onto the streets of Vice City: a trail of
+glowing chevrons on the road ahead that shows you where to go, through every turn, junction and highway ramp.
 
-- 🧭 **Follows the real GPS route.** It's read straight from the minimap, so it matches it at every
-  junction, and it works for mission routes too, not only for map waypoints.
-- 🏁 **The game's race chevrons.** The arrows are the same glowing markers the game uses for races, drawn
-  by the engine itself, so they stand out day and night. They take the minimap route's colour: your waypoint
-  colour on the way to your waypoint, pink on mission routes. Size, opacity and colours can be changed.
-- 🛣️ **Or real props on the asphalt.** If you prefer, the arrows can be LED chevron props lying flat on the
-  road instead (see [Props instead of race chevrons](#props-instead-of-race-chevrons)).
-- 🚗 **Road vehicles only.** The arrows hide while you're in a boat, jet ski, helicopter, plane or train.
-- ➡️ **Tighter arrows through bends.** Arrows close up in curves, so the chain follows the corner
-  instead of cutting across it, while straights keep the normal spacing.
-- 🏎️ **Adapts to your speed.** The faster you drive, the further ahead the arrows reach and the wider apart
-  they are, so you see the turn before you miss it without a wall of chevrons.
-- 🪧 **Floating signs at every turn.** Wherever the game's own directions say turn, keep left / right or make a
-  U-turn, a bigger chevron hovers high above the junction, facing you like a road sign and pointing the way.
-- ⌨️ **F7** toggles the HUD. Everything else can be changed in `GpsArrows.ini`, and saving the file
-  applies the change in game within a second.
+- 🧭 **Always matches your minimap.** The arrows follow the same route your GPS shows, whether you've set
+  a waypoint yourself or you're heading to a mission objective.
+- 🏁 **Looks like part of the game.** The arrows are the same glowing chevrons you drive through in races,
+  so they fit right in, day or night.
+- 🎨 **Colour-coded like your map.** The chevrons take your waypoint colour on the way to your own waypoint,
+  and turn pink on mission routes.
+- 🪧 **Turn signs you can't miss.** Coming up to a turn, a keep left / right or a U-turn? A big chevron floats
+  above the junction like a road sign, pointing the way.
+- 🏎️ **Keeps up with you.** The faster you drive, the further ahead the arrows reach and the more spread out
+  they get, so you see the turn early without a wall of arrows.
+- ➡️ **Hugs the corners.** The arrows bunch up in bends, so the trail follows the curve instead of cutting
+  across it.
+- 🚗 **Only when you're driving.** The arrows stay out of the way in boats, jet skis, helicopters, planes and
+  trains.
+- ⚙️ **Make it yours.** Press **F7** to switch it on or off. Size, transparency, colours and spacing can all be
+  changed in `GpsArrows.ini`, and your changes show up in game as soon as you save. You can also swap the
+  chevrons for LED arrows lying flat on the asphalt (see [LED arrows on the road](#led-arrows-on-the-road)).
 
 Set a waypoint (or start a mission) and drive.
 
@@ -30,9 +30,8 @@ Set a waypoint (or start a mission) and drive.
    it so that `GpsArrows.asi` ends up in VISE's `plugins` folder (next to `vise_core.dll`).
 3. Start the game. `GpsArrows.ini` is created in the same folder on the first run.
 
-Requires **GTA VI build 1.0.2.1**. Other game versions are not supported, because the GPS route, the race chevrons and the
-prop spawning rely on that build's memory layout. On another build the plugin places no arrows and says
-why in `vise.log`.
+Requires **GTA VI build 1.0.2.1**. Other game versions aren't supported: on another version the mod shows no
+arrows, and `vise.log` says why.
 
 ## Settings
 
@@ -42,7 +41,7 @@ The most useful keys in `GpsArrows.ini` (each one is explained in the file):
 | --- | --- | --- |
 | `[General] ToggleKey` | `F7` | Turns the HUD on and off |
 | `[General] RoadVehiclesOnly` | `1` | Hides the arrows outside cars, bikes and trucks |
-| `[Arrows] Marker` | `1` | `1`: the arrows are the game's race chevrons. `0`: props (see below) |
+| `[Arrows] Marker` | `1` | `1`: race chevrons. `0`: LED arrows on the road (see below) |
 | `[Arrows] MarkerScale` | `1.5` | The size of the chevrons on the road |
 | `[Arrows] MarkerOpacity` | `1` | How opaque they are, `0` to `1` (`0.3` gives a subtle look) |
 | `[Arrows] WaypointColor` | `COLOR_PERSONAL` | Their colour on the way to your map waypoint (your waypoint colour) |
@@ -56,12 +55,11 @@ The most useful keys in `GpsArrows.ini` (each one is explained in the file):
 
 Delete the file to get the defaults back.
 
-### Props instead of race chevrons
+### LED arrows on the road
 
-The arrows can be real props in the world instead: LED chevrons lying flat on the asphalt and tilting with
-the slope, hidden by cars and buildings, with the game's glowing-object highlight for an LED / neon look.
-Unlike the race chevrons, which appear and disappear at once, they fade in and out. To switch, set in
-`GpsArrows.ini`:
+Prefer something closer to the ground? The chevrons can be swapped for glowing LED arrows lying flat on the
+asphalt. They follow the slope of the road, cars and buildings can hide them, and they fade in and out
+smoothly. To switch, set in `GpsArrows.ini`:
 ```
 [Arrows]
 Marker=0
@@ -69,12 +67,11 @@ Marker=0
 [TurnSigns]
 Marker=0
 ```
-The `[TurnSigns]` line is optional: leave it at `1` to keep the race chevron as the turn sign above props on
-the road. These keys then set the props' look:
+The `[TurnSigns]` line is optional: leave it at `1` to keep the race chevron as the turn sign above the LED
+arrows. These keys then set the LED arrows' look:
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `[Arrows] Model` | `le_led_chevron` | The prop used as the arrow (set `TipAxis` and `FaceAxis` too if you swap it) |
 | `[Arrows] Highlight` | `1` | The glow; `HighlightColor` and `HighlightBrightness` set its look |
 | `[Arrows] Fade` | `1` | Fade in and out, over `FadeTimeMs` |
 
@@ -101,9 +98,9 @@ the tag message as its notes. If the tag has no message, the notes list the comm
 
 ## Troubleshooting
 
-- Set `Debug=1` in `GpsArrows.ini` to show the route source, the arrow count and timing numbers on screen
-  and in `vise.log`.
-- With props (`Marker=0`), if the frame rate drops while driving, try `Highlight=0`.
+- No arrows? The mod only follows the route your minimap shows, so check that the minimap has one.
+- Set `Debug=1` in `GpsArrows.ini` to show what the mod sees (route, arrow count) on screen and in `vise.log`.
+- With LED arrows (`Marker=0`), if the frame rate drops while driving, try `Highlight=0`.
 - Each load writes a line with the plugin's version to `vise.log`. If the arrows never appear, look there
   for lines starting with `GpsArrows`.
 
