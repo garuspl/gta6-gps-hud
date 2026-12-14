@@ -888,11 +888,16 @@ bool markerModelReady() {
         g_markerModel.key = 0xCD9410AF4AF8A0C9ull;  // prop_am_ic_cr_arrow_1
         g_markerModel.tip = V3(0, 0, 1);
         g_markerModel.face = V3(0, -1, 0);
-        if (modelDims(g_markerModel.key, &g_markerModel.mn, &g_markerModel.mx)) {
-            g_markerModel.ready = true;
-            logf("marker model: min (%.3f %.3f %.3f) max (%.3f %.3f %.3f)", g_markerModel.mn.x, g_markerModel.mn.y,
-                 g_markerModel.mn.z, g_markerModel.mx.x, g_markerModel.mx.y, g_markerModel.mx.z);
+        // The game only knows a model's size once something loaded it, and nothing may have loaded this one yet (the
+        // markers load it themselves): then its size as measured on build 1.0.2.1.
+        bool measured = modelDims(g_markerModel.key, &g_markerModel.mn, &g_markerModel.mx);
+        if (!measured) {
+            g_markerModel.mn = V3(-0.499f, -0.175f, -0.325f);
+            g_markerModel.mx = V3(0.499f, -0.017f, 0.336f);
         }
+        g_markerModel.ready = true;
+        logf("marker model%s: min (%.3f %.3f %.3f) max (%.3f %.3f %.3f)", measured ? "" : " (not loaded yet, its known size)",
+             g_markerModel.mn.x, g_markerModel.mn.y, g_markerModel.mn.z, g_markerModel.mx.x, g_markerModel.mx.y, g_markerModel.mx.z);
     }
     return g_markerModel.ready;
 }
