@@ -1,13 +1,14 @@
 # GPS HUD for GTA VI
 
 **Stop squinting at the minimap.** This mod paints your GPS route onto the streets of Vice City:
-a chain of the game's own pink glowing race chevrons on the road ahead, following the minimap's route
+a chain of the game's own glowing race chevrons on the road ahead, following the minimap's route
 through every turn, junction and highway ramp.
 
 - 🧭 **Follows the real GPS route.** It's read straight from the minimap, so it matches it at every
   junction, and it works for mission routes too, not only for map waypoints.
-- 🏁 **The game's race chevrons.** The arrows are the same glowing pink markers the game uses for races,
-  drawn by the engine itself, so they stand out day and night. Size, opacity and colour can be changed.
+- 🏁 **The game's race chevrons.** The arrows are the same glowing markers the game uses for races, drawn
+  by the engine itself, so they stand out day and night. They take the minimap route's colour: your waypoint
+  colour on the way to your waypoint, pink on mission routes. Size, opacity and colours can be changed.
 - 🛣️ **Or real props on the asphalt.** If you prefer, the arrows can be LED chevron props lying flat on the
   road instead (see [Props instead of race chevrons](#props-instead-of-race-chevrons)).
 - 🚗 **Road vehicles only.** The arrows hide while you're in a boat, jet ski, helicopter, plane or train.
@@ -44,7 +45,8 @@ The most useful keys in `GpsArrows.ini` (each one is explained in the file):
 | `[Arrows] Marker` | `1` | `1`: the arrows are the game's race chevrons. `0`: props (see below) |
 | `[Arrows] MarkerScale` | `1.5` | The size of the chevrons on the road |
 | `[Arrows] MarkerOpacity` | `1` | How opaque they are, `0` to `1` (`0.3` gives a subtle look) |
-| `[Arrows] MarkerColor` | `COLOR_RED` | The game's colour name for them (the races' `COLOR_RED` draws pink) |
+| `[Arrows] WaypointColor` | `COLOR_PERSONAL` | Their colour on the way to your map waypoint (your waypoint colour) |
+| `[Arrows] MissionColor` | `COLOR_PINK` | Their colour on the game's own routes, such as missions (also `COLOR_RED`, `COLOR_BLUE`, ...) |
 | `[Arrows] Spacing` | `18` | Metres between arrows ... |
 | `[Arrows] SpacingSeconds` | `0.8` | ... or at speed, this many seconds of driving between them (`0`: always `Spacing`) |
 | `[Arrows] MaxDistance` | `65` | How far ahead the arrows reach (plus `SpeedLookahead` seconds of driving) |

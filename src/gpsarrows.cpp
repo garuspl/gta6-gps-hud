@@ -230,7 +230,7 @@ struct Settings {
     bool signMarkers = true;       // the turn signs as race markers
     float signMarkerScale = 3.f;
     float signMarkerOpacity = 1.f;
-    std::string markerColor = "COLOR_RED";
+    std::string waypointColor = "COLOR_PERSONAL", missionColor = "COLOR_PINK";
     bool turnSigns = true;
     bool signsFromGame = true;     // at the minimap route's own turn instructions (else, or without them: its shape)
     bool keepSigns = true;         // ... also at "keep left / right"
@@ -326,7 +326,8 @@ const char* kDefaultIni =
     "Marker=1                ; 1: the arrows are the game's pink glowing race chevrons. 0: the model above, a real prop\n"
     "MarkerScale=1.5         ; ... this big (1: the race chevron's own size)\n"
     "MarkerOpacity=1         ; ... this opaque (0 to 1)\n"
-    "MarkerColor=COLOR_RED   ; ... the colour name the races use (drawn pink)\n"
+    "WaypointColor=COLOR_PERSONAL ; ... coloured by this colour name on the way to your map waypoint (your waypoint colour)\n"
+    "MissionColor=COLOR_PINK ; ... and by this one on the game's own routes (missions). Also COLOR_RED, COLOR_BLUE, ...\n"
     "Glow=0                  ; 1: the nearest arrows light the road around them\n"
     "GlowColor=255,110,0\n"
     "GlowIntensity=5\n"
@@ -349,7 +350,8 @@ const char* kDefaultIni =
     "MaxDistance=130         ; signs show for turns this far ahead (more at speed)\n"
     "MinDistance=8           ; ... and go once the car is this close to the turn\n";
 
-uint32_t g_markerColor = 0x333FC632u;  // the race markers' colour: a colour name's hash (COLOR_RED, the races' default, drawn pink)
+uint32_t g_markerColor = 0;  // the race markers' colour now: a colour name's hash (WaypointColor or MissionColor)
+uint32_t g_waypointColor = 0, g_missionColor = 0;
 // Rockstar's 32-bit name hash (Jenkins one-at-a-time, lower case)
 uint32_t joaat(const char* s) {
     uint32_t h = 0;
@@ -456,8 +458,10 @@ void loadSettings() {
     S.arrowMarkers = iniI("Arrows", "Marker", 1) != 0;
     S.arrowMarkerScale = clampf(iniF("Arrows", "MarkerScale", 1.5f), 0.2f, 10.f);
     S.arrowMarkerOpacity = clampf(iniF("Arrows", "MarkerOpacity", 1.f), 0.f, 1.f);
-    S.markerColor = iniStr("Arrows", "MarkerColor", "COLOR_RED");
-    g_markerColor = joaat(S.markerColor.c_str());
+    S.waypointColor = iniStr("Arrows", "WaypointColor", "COLOR_PERSONAL");
+    S.missionColor = iniStr("Arrows", "MissionColor", "COLOR_PINK");
+    g_waypointColor = joaat(S.waypointColor.c_str());
+    g_missionColor = joaat(S.missionColor.c_str());
     if (joaat("COLOR_RED") != 0x333FC632u) logf("BUG: the colour name hash is wrong (COLOR_RED gives %08X)", joaat("COLOR_RED"));
     S.turnSigns = iniI("TurnSigns", "Enabled", 1) != 0;
     S.signMarkers = iniI("TurnSigns", "Marker", 1) != 0;
@@ -483,6 +487,7 @@ struct Route {
     bool endsAtDest = false;
     bool fromGame = false;
     bool fromGps = false;  // the minimap's own route (Source=Gps)
+    bool toWaypoint = true; // to the map waypoint (else the game's own route: a mission's, say)
     V3 dest;
     int steps = 0;
     int id = 0;
@@ -1527,6 +1532,7 @@ bool updateGpsRoute(const V3& car, const V3& wp, bool hasWp, ULONGLONG now) {
     for (size_t k = 1; k < r.pts.size(); k++) r.cum[k] = r.cum[k - 1] + dist2d(r.pts[k - 1], r.pts[k]);
     r.length = r.cum.back();
     if (!hasWp) r.dest = r.pts.back();
+    r.toWaypoint = hasWp;
     r.endsAtDest = true;
     r.fromGame = true;
     r.fromGps = true;
@@ -1679,6 +1685,14 @@ void update() {
     int nominal = S.maxCount + (int)ceilf((maxDist - S.maxDistance) / g_spacing);
     int maxCount = std::min(S.arrowMarkers ? 30 : countModel(0) + 1, std::min(30, (int)ceilf(nominal * 1.6f)));
     float end = std::min(s0 + maxDist, r.endsAtDest ? r.length - 3.f : r.length - 1.f);
+
+    // the markers' colour follows the route's: your waypoint's, or the mission's
+    uint32_t colour = r.toWaypoint ? g_waypointColor : g_missionColor;
+    if (colour != g_markerColor) {
+        g_markerColor = colour;
+        for (auto* v : {&g_places, &g_signs})
+            for (auto& p : *v) if (p.marker) markerAt(p.marker, p.pos, p.rot, p.scale, p.opacity);
+    }
 
     // keep every arrow still on the route and in range (an arrow keeps its world position); one that is not
     // fades out, then goes
