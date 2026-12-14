@@ -1499,6 +1499,19 @@ bool updateGpsRoute(const V3& car, const V3& wp, bool hasWp, ULONGLONG now) {
             if (e < bestEnd) { bestEnd = e; best = i; bestCount = n; }
         }
     }
+    // a waypoint off the roads: the GPS route ends on the road it can reach, which may be further away. Then the
+    // route that starts at the car and ends nearest the waypoint
+    if (best < 0 && hasWp) {
+        float bestFar = 1e9f, farEnd;
+        uint32_t m;
+        for (int i = 0; i < kGpsSlots; i++)
+            if (gpsSlotFit(i, car, now, &e, &n) && e < 150.f && gpsSlotFit(i, wp, now, &farEnd, &m) && farEnd < bestFar) {
+                bestFar = farEnd;
+                best = i;
+                bestCount = n;
+            }
+        if (best >= 0 && S.debug && best != g_gpsSlot) logf("no GPS route ends near the waypoint: slot %d starts at the car and ends %.0f m from it", best, bestFar);
+    }
     if (best < 0) {
         if (!g_gpsMissLogged && hasWp) { g_gpsMissLogged = true; logf("no minimap route to this waypoint in the GPS slots:%s", slotsLog.c_str()); }
         return false;
