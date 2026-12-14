@@ -207,6 +207,7 @@ struct Settings {
     float arrowMarkerScale = 1.5f;
     float arrowMarkerOpacity = 1.f;
     float arrowMarkerThickness = 0.2f;  // the road chevrons this thick, a share of their own thickness (flatter)
+    float arrowMarkerTilt = 0.f;        // degrees the road chevrons lean back toward the car (tip up)
     bool signMarkers = true;       // the turn signs as race markers
     float signMarkerScale = 3.f;
     float signMarkerOpacity = 1.f;
@@ -301,6 +302,7 @@ const char* kDefaultIni =
     "MarkerScale=1.5         ; ... this big (1: the race chevron's own size)\n"
     "MarkerOpacity=1         ; ... this opaque (0 to 1)\n"
     "MarkerThickness=0.2     ; ... and this thick, a share of the chevron's own thickness (lower: flatter on the road)\n"
+    "MarkerTilt=0            ; ... and leaning back toward you this many degrees, tip up (easier to see the shape)\n"
     "WaypointColor=COLOR_PERSONAL ; ... coloured by this colour name on the way to your map waypoint (your waypoint colour)\n"
     "MissionColor=COLOR_PINK ; ... and by this one on the game's own routes (missions). Also COLOR_RED, COLOR_BLUE, ...\n"
     "Glow=0                  ; 1: the nearest arrows light the road around them\n"
@@ -423,6 +425,7 @@ void loadSettings() {
     S.arrowMarkerScale = clampf(iniF("Arrows", "MarkerScale", 1.5f), 0.2f, 10.f);
     S.arrowMarkerOpacity = clampf(iniF("Arrows", "MarkerOpacity", 1.f), 0.f, 1.f);
     S.arrowMarkerThickness = clampf(iniF("Arrows", "MarkerThickness", 0.2f), 0.05f, 1.f);
+    S.arrowMarkerTilt = clampf(iniF("Arrows", "MarkerTilt", 0.f), 0.f, 80.f);
     S.waypointColor = iniStr("Arrows", "WaypointColor", "COLOR_PERSONAL");
     S.missionColor = iniStr("Arrows", "MissionColor", "COLOR_PINK");
     g_waypointColor = joaat(S.waypointColor.c_str());
@@ -801,7 +804,9 @@ const ModelInfo& arrowModel(const Placement& p) { return p.asMarker ? g_markerMo
 // The rotation of an arrow on the road: along the route, in the road's slope.
 void orient(Placement& p) {
     V3 n = p.up;
-    p.rot = orientationFor(norm(p.fwd - n * dot(p.fwd, n)), n, arrowModel(p));
+    V3 t = norm(p.fwd - n * dot(p.fwd, n));
+    float a = p.asMarker ? S.arrowMarkerTilt * kDeg : 0.f;  // a race chevron can lean back toward the car, tip up
+    p.rot = orientationFor(t * cosf(a) + n * sinf(a), n * cosf(a) - t * sinf(a), arrowModel(p));
 }
 
 // The position of an arrow on the road, once its model's size is known: its bottom `Height` above the road and

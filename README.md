@@ -47,6 +47,7 @@ The most useful keys in `GpsArrows.ini` (each one is explained in the file):
 | `[Arrows] MarkerScale` | `1.5` | The size of the chevrons on the road |
 | `[Arrows] MarkerOpacity` | `1` | How opaque they are, `0` to `1` (`0.3` gives a subtle look) |
 | `[Arrows] MarkerThickness` | `0.2` | How thick they are, as a share of the chevron's normal thickness (lower: flatter on the road) |
+| `[Arrows] MarkerTilt` | `0` | Degrees the chevrons lean back toward you, tip up, so their shape is easier to see |
 | `[Arrows] WaypointColor` | `COLOR_PERSONAL` | Their colour on the way to your map waypoint (your waypoint colour) |
 | `[Arrows] MissionColor` | `COLOR_PINK` | Their colour on the game's own routes, such as missions (also `COLOR_RED`, `COLOR_BLUE`, ...) |
 | `[Arrows] Spacing` | `18` | Metres between arrows ... |
