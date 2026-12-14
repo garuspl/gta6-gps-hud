@@ -218,11 +218,19 @@ struct Settings {
     V3 tipAxis = V3(0, 1, 0), faceAxis = V3(0, 0, 1);  // model axes: where the arrow points, where its face looks
     float height = 0.03f;      // the arrow's bottom above the road
     float sink = 0.f;          // fraction of the model's height pushed into the road
-    float spacing = 12.f, minDistance = 15.f, maxDistance = 65.f;
+    float spacing = 18.f, minDistance = 15.f, maxDistance = 65.f;
+    float spacingSeconds = 0.8f;   // at speed, at least this many seconds of driving between arrows
     int maxCount = 10;
     float curveTurnDegrees = 15.f;
     float speedLookahead = 2.f, speedMaxDistance = 160.f;
     // turn signs: an arrow floating above each sharp turn ahead
+    bool arrowMarkers = true;      // the arrows on the road as race markers (the pink glowing chevron), not props
+    float arrowMarkerScale = 1.5f;
+    float arrowMarkerOpacity = 1.f;
+    bool signMarkers = true;       // the turn signs as race markers
+    float signMarkerScale = 3.f;
+    float signMarkerOpacity = 1.f;
+    std::string markerColor = "COLOR_RED";
     bool turnSigns = true;
     bool signsFromGame = true;     // at the minimap route's own turn instructions (else, or without them: its shape)
     bool keepSigns = true;         // ... also at "keep left / right"
@@ -298,7 +306,8 @@ const char* kDefaultIni =
     "FaceAxis=+Z             ; the model's axis its face looks out of\n"
     "Height=0.03             ; the arrow's bottom above the road\n"
     "Sink=0                  ; share of the model's thickness pushed into the road (0..0.9)\n"
-    "Spacing=12              ; metres between arrows\n"
+    "Spacing=18              ; metres between arrows ...\n"
+    "SpacingSeconds=0.8      ; ... or at speed, this many seconds of driving (0: always Spacing)\n"
     "MinDistance=15          ; no arrows closer to the car than this\n"
     "MaxDistance=65          ; ... or further than this (more at speed, below)\n"
     "MaxCount=10\n"
@@ -314,6 +323,10 @@ const char* kDefaultIni =
     "Fade=1                  ; fade in when placed and out when dropped (never left see-through: that shimmers)\n"
     "FadeTimeMs=400\n"
     "KeepDistance=           ; drop an arrow when it is this close ahead (negative: behind the car). Empty: MinDistance\n"
+    "Marker=1                ; 1: the arrows are the game's pink glowing race chevrons. 0: the model above, a real prop\n"
+    "MarkerScale=1.5         ; ... this big (1: the race chevron's own size)\n"
+    "MarkerOpacity=1         ; ... this opaque (0 to 1)\n"
+    "MarkerColor=COLOR_RED   ; ... the colour name the races use (drawn pink)\n"
     "Glow=0                  ; 1: the nearest arrows light the road around them\n"
     "GlowColor=255,110,0\n"
     "GlowIntensity=5\n"
@@ -327,11 +340,23 @@ const char* kDefaultIni =
     "Source=Game             ; Game: where the game's own directions say turn (the minimap route). Shape: wherever the\n"
     "                        ; route bends sharply (also used when the game gives no directions)\n"
     "Keep=1                  ; Game: a sign at \"keep left / right\" too\n"
+    "Marker=1                ; 1: the sign is the game's pink glowing race chevron. 0: the arrow model, highlighted\n"
+    "MarkerScale=3           ; ... this big\n"
+    "MarkerOpacity=1         ; ... this opaque (0 to 1)\n"
     "TurnDegrees=60          ; Shape: how sharp a turn needs a sign: the route's heading before it vs after it, each over\n"
     "TurnLook=15             ; ... the stretch TurnLook to 2 x TurnLook metres from the turn\n"
     "Height=5                ; the floating arrow's centre above the road\n"
     "MaxDistance=130         ; signs show for turns this far ahead (more at speed)\n"
     "MinDistance=8           ; ... and go once the car is this close to the turn\n";
+
+uint32_t g_markerColor = 0x333FC632u;  // the race markers' colour: a colour name's hash (COLOR_RED, the races' default, drawn pink)
+// Rockstar's 32-bit name hash (Jenkins one-at-a-time, lower case)
+uint32_t joaat(const char* s) {
+    uint32_t h = 0;
+    for (; *s; s++) { h += (uint8_t)tolower((unsigned char)*s); h += h << 10; h ^= h >> 6; }
+    h += h << 3; h ^= h >> 11; h += h << 15;
+    return h;
+}
 
 std::string iniPath() { return g_dir + "GpsArrows.ini"; }
 
@@ -390,7 +415,8 @@ void loadSettings() {
     if (fabsf(dot(S.tipAxis, S.faceAxis)) > 0.5f) { logf("TipAxis and FaceAxis are the same axis: using +Y and +Z"); S.tipAxis = V3(0, 1, 0); S.faceAxis = V3(0, 0, 1); }
     S.height = iniF("Arrows", "Height", 0.03f);
     S.sink = clampf(iniF("Arrows", "Sink", 0.f), 0.f, 0.9f);
-    S.spacing = std::max(2.f, iniF("Arrows", "Spacing", 12.f));
+    S.spacing = std::max(2.f, iniF("Arrows", "Spacing", 18.f));
+    S.spacingSeconds = clampf(iniF("Arrows", "SpacingSeconds", 0.8f), 0.f, 5.f);
     S.minDistance = iniF("Arrows", "MinDistance", 15.f);
     S.maxDistance = std::max(S.minDistance + 5.f, iniF("Arrows", "MaxDistance", 65.f));
     S.maxCount = std::max(1, std::min(30, iniI("Arrows", "MaxCount", 10)));
@@ -427,7 +453,16 @@ void loadSettings() {
     S.glowRange = clampf(iniF("Arrows", "GlowRange", 5.f), 0.5f, 40.f);
     S.glowOffset = iniF("Arrows", "GlowOffset", 0.6f);
     S.glowMaxLights = std::max(0, iniI("Arrows", "GlowMaxLights", 3));
+    S.arrowMarkers = iniI("Arrows", "Marker", 1) != 0;
+    S.arrowMarkerScale = clampf(iniF("Arrows", "MarkerScale", 1.5f), 0.2f, 10.f);
+    S.arrowMarkerOpacity = clampf(iniF("Arrows", "MarkerOpacity", 1.f), 0.f, 1.f);
+    S.markerColor = iniStr("Arrows", "MarkerColor", "COLOR_RED");
+    g_markerColor = joaat(S.markerColor.c_str());
+    if (joaat("COLOR_RED") != 0x333FC632u) logf("BUG: the colour name hash is wrong (COLOR_RED gives %08X)", joaat("COLOR_RED"));
     S.turnSigns = iniI("TurnSigns", "Enabled", 1) != 0;
+    S.signMarkers = iniI("TurnSigns", "Marker", 1) != 0;
+    S.signMarkerScale = clampf(iniF("TurnSigns", "MarkerScale", 3.f), 0.2f, 10.f);
+    S.signMarkerOpacity = clampf(iniF("TurnSigns", "MarkerOpacity", 1.f), 0.f, 1.f);
     S.signsFromGame = _stricmp(iniStr("TurnSigns", "Source", "Game").c_str(), "Shape") != 0;
     S.keepSigns = iniI("TurnSigns", "Keep", 1) != 0;
     S.turnDegrees = clampf(iniF("TurnSigns", "TurnDegrees", 60.f), 10.f, 170.f);
@@ -778,13 +813,15 @@ bool growPool(int model, const V3& park) {
     return true;
 }
 
-// Orientation of a placed object of `model`: its tip axis along T, its face looking along F.
-M3 orientation(const V3& T, const V3& F, int model) {
-    const ModelInfo& mi = g_models[model];
+// Orientation of a placed object of model `mi`: its tip axis along T, its face looking along F.
+M3 orientationFor(const V3& T, const V3& F, const ModelInfo& mi) {
     V3 t = norm(T), f = norm(F - t * dot(F, t));
     M3 world = M3::cols(t, f, cross(t, f));
     M3 local = M3::cols(mi.tip, mi.face, cross(mi.tip, mi.face));
     return world.mul(local.transpose());
+}
+M3 orientation(const V3& T, const V3& F, int model) {
+    return orientationFor(T, F, g_models[model]);
 }
 
 void setPose(Object e, const V3& pos, const M3& R) {
@@ -810,6 +847,85 @@ void setPose(Object e, const V3& pos, const M3& R) {
     }
 }
 
+// =========================================================================================== race markers
+
+// The pink glowing race chevrons are engine markers, not props: GRAPHICS::_CREATE_MARKER (0x3EE3A8EDB00C611A) takes
+// a pointer to a typed script struct and returns a handle; _MODIFY_MARKER (0xF328ABEBE20D5E19: handle, struct) moves
+// one; _REMOVE_MARKER (0xAD5DE3C4D6CD6A2C) removes it. The struct's first qword points at a type descriptor whose
+// +0x10 is the struct type's id; for a model marker (0x5BEAAD65474B79D6): +0x08 the marker type's hash, +0x18 its
+// position, +0x28 a colour name's hash, +0x38 its rotation (radians, as SET_ENTITY_ROTATION), +0x48 its scale, +0x58
+// its opacity (0 to 1). The engine reads 16-byte fields aligned, so the struct sits at 8 mod 16. Marker type 0x0C5B4035 draws
+// prop_am_ic_cr_arrow_1 (tip +Z, face -Y) with the race glow. The engine has 64 markers, shared with its own races.
+// Checked in game on build 1.0.2.1.
+ModelInfo g_markerModel;
+std::vector<int> g_liveMarkers;        // handles, also in %TEMP%\GpsArrows.markers so a reload removes them
+
+
+std::string markerFile() {
+    char t[MAX_PATH];
+    GetTempPathA(MAX_PATH, t);
+    return std::string(t) + "GpsArrows.markers";
+}
+void saveMarkers() {
+    FILE* f = fopen(markerFile().c_str(), "w");
+    if (!f) return;
+    for (int h : g_liveMarkers) fprintf(f, "%d\n", h);
+    fclose(f);
+}
+// Removes the markers a previous load of the plugin left (hot reload, or a settings change it did not see).
+void removeLeftMarkers() {
+    FILE* f = fopen(markerFile().c_str(), "r");
+    if (!f) return;
+    int h, n = 0;
+    while (fscanf(f, "%d", &h) == 1) { vh::invoke<int>(0xAD5DE3C4D6CD6A2Cull, h); n++; }
+    fclose(f);
+    remove(markerFile().c_str());
+    if (n) logf("removed %d markers left by the last load", n);
+}
+
+bool markerModelReady() {
+    if (!g_markerModel.ready) {
+        g_markerModel.key = 0xCD9410AF4AF8A0C9ull;  // prop_am_ic_cr_arrow_1
+        g_markerModel.tip = V3(0, 0, 1);
+        g_markerModel.face = V3(0, -1, 0);
+        if (modelDims(g_markerModel.key, &g_markerModel.mn, &g_markerModel.mx)) {
+            g_markerModel.ready = true;
+            logf("marker model: min (%.3f %.3f %.3f) max (%.3f %.3f %.3f)", g_markerModel.mn.x, g_markerModel.mn.y,
+                 g_markerModel.mn.z, g_markerModel.mx.x, g_markerModel.mx.y, g_markerModel.mx.z);
+        }
+    }
+    return g_markerModel.ready;
+}
+
+// Creates a race chevron (handle 0) or moves one (handle given) to `pos` (the model's origin), turned by R, scaled.
+// Returns the handle (0: failed).
+int markerAt(int handle, const V3& pos, const M3& R, float scale, float opacity) {
+    alignas(16) static uint64_t desc[4] = {0, 0, 0x5BEAAD65474B79D6ull, 0};
+    alignas(16) static unsigned char buf[0x80];
+    memset(buf, 0, sizeof buf);
+    unsigned char* s = buf + 8;
+    auto v4 = [&](int off, V3 v, float w) { float q[4] = {v.x, v.y, v.z, w}; memcpy(s + off, q, 16); };
+    uint64_t d = (uint64_t)desc;
+    memcpy(s, &d, 8);
+    uint32_t type = 0x0C5B4035u;
+    memcpy(s + 0x08, &type, 4);
+    v4(0x18, pos, 0.f);
+    memcpy(s + 0x28, &g_markerColor, 4);
+    v4(0x38, toEuler(R), 0.f);
+    v4(0x48, V3(scale, scale, scale), scale);
+    memcpy(s + 0x58, &opacity, 4);  // the opacity (1 by default)
+    if (handle) return vh::invoke<bool>(0xF328ABEBE20D5E19ull, handle, (uint64_t)s) ? handle : 0;
+    int h = vh::invoke<int>(0x3EE3A8EDB00C611Aull, (uint64_t)s);
+    if (h) { g_liveMarkers.push_back(h); saveMarkers(); }
+    return h;
+}
+void removeMarker(int handle) {
+    if (!handle) return;
+    vh::invoke<int>(0xAD5DE3C4D6CD6A2Cull, handle);
+    g_liveMarkers.erase(std::remove(g_liveMarkers.begin(), g_liveMarkers.end(), handle), g_liveMarkers.end());
+    saveMarkers();
+}
+
 // --------------------------------------------------------------------------------- placements
 
 struct Placement {
@@ -826,6 +942,10 @@ struct Placement {
     float fade = 0.f;    // 0..1, toward 1 while kept, toward 0 once leaving
     bool leaving = false;
     int dir = 0;         // turn signs: +1 a left turn, -1 a right one
+    bool asMarker = false;  // a race marker (marker: its handle), not a pooled prop (slot)
+    int marker = 0;
+    float scale = 1.f;      // markers: the size
+    float opacity = 1.f;    // markers: how opaque
 };
 std::vector<Placement> g_places;  // the arrows on the road
 std::vector<Placement> g_signs;   // the turn signs above sharp turns
@@ -846,25 +966,29 @@ bool roadSurface(const V3& p, float* z, V3* n) {
     return found;
 }
 
+// The model an arrow is drawn with: the race marker's, or the arrow prop's.
+const ModelInfo& arrowModel(const Placement& p) { return p.asMarker ? g_markerModel : g_models[p.model]; }
+
 // The rotation of an arrow on the road: along the route, in the road's slope.
 void orient(Placement& p) {
     V3 n = p.up;
-    p.rot = orientation(norm(p.fwd - n * dot(p.fwd, n)), n, p.model);
+    p.rot = orientationFor(norm(p.fwd - n * dot(p.fwd, n)), n, arrowModel(p));
 }
 
 // The position of an arrow on the road, once its model's size is known: its bottom `Height` above the road and
 // `Sink` of its thickness under it.
 bool posePlacement(Placement& p) {
-    if (!modelReady(p.model)) return false;
-    const ModelInfo& mi = g_models[p.model];
+    if (p.asMarker ? !markerModelReady() : !modelReady(p.model)) return false;
+    const ModelInfo& mi = arrowModel(p);
+    float k = p.asMarker ? p.scale : 1.f;
     V3 n = p.up;
     float lo = 1e9f, hi = -1e9f;
     for (int i = 0; i < 8; i++) {
         V3 c((i & 1) ? mi.mx.x : mi.mn.x, (i & 2) ? mi.mx.y : mi.mn.y, (i & 4) ? mi.mx.z : mi.mn.z);
-        float h = dot(p.rot.apply(c), n);
+        float h = dot(p.rot.apply(c * k), n);
         lo = std::min(lo, h); hi = std::max(hi, h);
     }
-    V3 centre = p.rot.apply(mi.anchor());
+    V3 centre = p.rot.apply(mi.anchor() * k);
     centre = centre - n * dot(centre, n);
     p.pos = p.road - centre + n * (-lo - (hi - lo) * S.sink + S.height);
     p.posed = true;
@@ -886,28 +1010,34 @@ bool place(const Route& r, float s, float expectedZ, Placement* out, bool* groun
     p.fwd = fwd;
     p.s = s;
     p.up = n;
+    p.asMarker = S.arrowMarkers;
+    p.scale = S.arrowMarkerScale;
+    p.opacity = S.arrowMarkerOpacity;
     orient(p);
     posePlacement(p);
     *out = p;
     return true;
 }
 
+float g_spacing = 18.f;  // this frame's spacing: [Arrows] Spacing, or more at speed
+
 float arrowStep(const Route& r, float s) {
     float maxTurn = S.curveTurnDegrees * kDeg;
-    if (maxTurn <= 0.f) return S.spacing;
-    float probe = std::min(S.spacing, r.length - s);
-    if (probe < 0.5f) return S.spacing;
+    if (maxTurn <= 0.f) return g_spacing;
+    float probe = std::min(g_spacing, r.length - s);
+    if (probe < 0.5f) return g_spacing;
     auto change = [&](float a) {
         V3 h1 = headingAt(r, a), h2 = headingAt(r, a + probe);
         return fabsf(signedTurn(h1, h2));
     };
     float turn = std::max(change(s), change(s - probe));
-    if (turn < 1e-3f) return S.spacing;
-    float minStep = std::min(S.spacing, std::max(2.5f, S.spacing * 0.5f));
-    return std::min(S.spacing, std::max(minStep, probe * maxTurn / turn));
+    if (turn < 1e-3f) return g_spacing;
+    float minStep = std::min(g_spacing, std::max(2.5f, g_spacing * 0.5f));
+    return std::min(g_spacing, std::max(minStep, probe * maxTurn / turn));
 }
 
 void releasePlace(Placement& p, const V3& park) {
+    if (p.marker) { removeMarker(p.marker); p.marker = 0; }
     if (p.slot >= 0 && p.slot < (int)g_pool.size()) {
         hideSlot(g_pool[p.slot], park);
         g_pool[p.slot].owned = false;
@@ -927,7 +1057,11 @@ void hideAll(const V3& park) {
 // spawned if nothing else was this frame, when `spawned` is given) and shows it there.
 void showPlacements(std::vector<Placement>& list, const V3& park, bool* spawned) {
     for (auto& p : list) {
-        if (p.slot >= 0 || p.model < 0 || p.leaving) continue;
+        if (p.slot >= 0 || p.marker || p.model < 0 || p.leaving) continue;
+        if (p.asMarker) {  // a race marker: made where it stands, shown at once (markers do not fade)
+            if (p.posed) { p.marker = markerAt(0, p.pos, p.rot, p.scale, p.opacity); p.fade = 1.f; }
+            continue;
+        }
         int i = freeSlot(p.model);
         if (i < 0) {
             if (spawned && !*spawned) *spawned = growPool(p.model, park);
@@ -951,7 +1085,7 @@ void fadePlacements(std::vector<Placement>& list, float dt, const V3& park) {
     for (int i = (int)list.size() - 1; i >= 0; i--) {
         Placement& p = list[i];
         if (p.slot < 0) {
-            if (p.leaving) list.erase(list.begin() + i);
+            if (p.leaving) { releasePlace(p, park); list.erase(list.begin() + i); }  // a marker goes at once
             continue;
         }
         p.fade = clampf(p.fade + (p.leaving ? -step : step), 0.f, 1.f);
@@ -1056,10 +1190,12 @@ std::string turnDebug(const Route& r, float s0) {
 // A turn sign: the arrow upright `Height` above the turn, its face toward the driver coming up to it, its tip
 // pointing the way the route turns.
 bool poseSign(Placement& p) {
-    if (!modelReady(p.model)) return false;
+    if (p.asMarker ? !markerModelReady() : !modelReady(p.model)) return false;
+    const ModelInfo& mi = arrowModel(p);
+    float k = p.asMarker ? p.scale : 1.f;
     V3 left = norm(cross(V3(0, 0, 1), p.fwd));
-    p.rot = orientation(p.dir > 0 ? left : -left, -p.fwd, p.model);
-    p.pos = p.road + V3(0, 0, S.signHeight) - p.rot.apply(g_models[p.model].anchor());
+    p.rot = orientationFor(p.dir > 0 ? left : -left, -p.fwd, mi);
+    p.pos = p.road + V3(0, 0, S.signHeight) - p.rot.apply(mi.anchor() * k);
     p.posed = true;
     return true;
 }
@@ -1134,7 +1270,10 @@ void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, boo
         if (dist2d(c, p.road) > 2.f || len(turns[k].in - p.fwd) > 0.15f) {
             p.road = turnPoint(turns[k]);
             p.fwd = turns[k].in;
-            if (poseSign(p) && p.slot >= 0) setPose(g_pool[p.slot].e, p.pos, p.rot);
+            if (poseSign(p)) {
+                if (p.slot >= 0) setPose(g_pool[p.slot].e, p.pos, p.rot);
+                else if (p.marker) markerAt(p.marker, p.pos, p.rot, p.scale, p.opacity);
+            }
         } else if (!p.posed) {
             poseSign(p);
         }
@@ -1150,6 +1289,9 @@ void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, boo
         Placement p;
         p.s = turns[k].s;
         p.dir = turns[k].dir;
+        p.asMarker = S.signMarkers;
+        p.scale = S.signMarkerScale;
+        p.opacity = S.signMarkerOpacity;
         p.road = turnPoint(turns[k]);
         p.fwd = turns[k].in;
         p.up = V3(0, 0, 1);
@@ -1165,6 +1307,7 @@ Route g_route;
 ULONGLONG g_lastBuild = 0;
 V3 g_lastBuildPos;
 float g_speedExtra = 0.f;
+float g_speedSmooth = 0.f;  // the car's speed, smoothed (m/s)
 std::atomic<bool> g_toggle{false}, g_debugToggle{false};  // set by onKey (another thread)
 std::string g_status;
 float g_s0 = 0.f;
@@ -1476,13 +1619,16 @@ void update() {
 
     if (dist2d(car, wp) < S.arriveDistance) { hideAll(park); g_status = "arrived"; return; }
 
-    // the pool: one object per frame at most (spawning waits a few frames), ahead of need: the arrows, and a few
-    // for turn signs
+    // the pool of arrow props: one object per frame at most (spawning waits a few frames), ahead of need: the arrows
+    // and a few for turn signs, for those not drawn as race markers
     bool spawned = false;
     {
-        int want = std::min(30, (int)ceilf(S.maxCount * 1.6f)) + (S.turnSigns ? 3 : 0);
-        if (countModel(0) < want && freeSlot(0) < 0) spawned = growPool(0, park);
-        if (!modelReady(0)) { g_status = countModel(0) == 0 ? "spawning the arrow model" : "loading the model"; return; }
+        int want = (S.arrowMarkers ? 0 : std::min(30, (int)ceilf(S.maxCount * 1.6f))) + (S.turnSigns && !S.signMarkers ? 3 : 0);
+        if (want && countModel(0) < want && freeSlot(0) < 0) spawned = growPool(0, park);
+        if (S.arrowMarkers ? !markerModelReady() : !modelReady(0)) {
+            g_status = S.arrowMarkers ? "loading the marker model" : countModel(0) == 0 ? "spawning the arrow model" : "loading the model";
+            return;
+        }
     }
 
     if (gps) dropGameRoutes();  // the planner's routes aren't needed while the minimap's is there
@@ -1522,9 +1668,11 @@ void update() {
     float dt = clampf(MISC::GET_FRAME_TIME(), 0.f, 0.2f);
     float speed = ENTITY::GET_ENTITY_SPEED(veh);
     g_speedExtra += (std::max(0.f, speed) * S.speedLookahead - g_speedExtra) * (1.f - expf(-dt * 1.5f));
+    g_speedSmooth += (std::max(0.f, speed) - g_speedSmooth) * (1.f - expf(-dt * 1.5f));
+    g_spacing = std::max(S.spacing, g_speedSmooth * S.spacingSeconds);
     float maxDist = std::max(S.maxDistance, std::min(S.maxDistance + g_speedExtra, S.speedMaxDistance));
-    int nominal = S.maxCount + (int)ceilf((maxDist - S.maxDistance) / S.spacing);
-    int maxCount = std::min(countModel(0) + 1, std::min(30, (int)ceilf(nominal * 1.6f)));
+    int nominal = S.maxCount + (int)ceilf((maxDist - S.maxDistance) / g_spacing);
+    int maxCount = std::min(S.arrowMarkers ? 30 : countModel(0) + 1, std::min(30, (int)ceilf(nominal * 1.6f)));
     float end = std::min(s0 + maxDist, r.endsAtDest ? r.length - 3.f : r.length - 1.f);
 
     // keep every arrow still on the route and in range (an arrow keeps its world position); one that is not
@@ -1532,10 +1680,10 @@ void update() {
     for (int i = (int)g_places.size() - 1; i >= 0; i--) {
         Placement& p = g_places[i];
         float ps, pd;
-        project(r, p.road, &ps, &pd, s0 - 100.f, end + S.spacing + 100.f);  // arrows are only kept in this stretch
+        project(r, p.road, &ps, &pd, s0 - 100.f, end + g_spacing + 100.f);  // arrows are only kept in this stretch
         p.s = ps;
         if (p.leaving) continue;
-        if (pd > 2.f || ps < s0 + S.keepDistance || ps > end + S.spacing) {
+        if (pd > 2.f || ps < s0 + S.keepDistance || ps > end + g_spacing) {
             if (p.slot < 0 || !S.fade || pd > 2.f) { releasePlace(p, park); g_places.erase(g_places.begin() + i); }
             else p.leaving = true;
             continue;
@@ -1589,7 +1737,7 @@ void update() {
         int lights = 0;
         for (auto& p : g_places) {
             if (lights >= S.glowMaxLights) break;
-            if (p.slot < 0) continue;
+            if (p.slot < 0 && !p.marker) continue;
             float dim = p.fade;
             if (dim < 0.02f) continue;
             lights++;
@@ -1598,12 +1746,15 @@ void update() {
         }
     }
     lap(4);
-    char signs[24] = "";
+    char signs[48] = "";
     if (S.turnSigns) snprintf(signs, sizeof signs, ", %d turn signs", (int)g_signs.size());
+    char marks[24] = "";
+    if (!g_liveMarkers.empty()) snprintf(marks, sizeof marks, ", %d markers", (int)g_liveMarkers.size());
+    strncat(signs, marks, sizeof signs - strlen(signs) - 1);
     char st[240];
     if (r.fromGps)
-        snprintf(st, sizeof(st), "minimap route (GPS slot %d): %.0f m, at %.0f m (%.1f m off), %d arrows%s, pool %d", g_gpsSlot,
-                 r.length, s0, off, (int)g_places.size(), signs, (int)g_pool.size());
+        snprintf(st, sizeof(st), "minimap route (GPS slot %d): %.0f m, at %.0f m (%.1f m off), %d arrows every %.0f m%s, pool %d", g_gpsSlot,
+                 r.length, s0, off, (int)g_places.size(), g_spacing, signs, (int)g_pool.size());
     else if (r.fromGame)
         snprintf(st, sizeof(st), "game route %d: %.0f m, at %.0f m (%.1f m off), %d arrows%s, pool %d, read %.2f ms%s", g_simShown, r.length, s0,
                  off, (int)g_places.size(), signs, (int)g_pool.size(), g_buildMs, g_simPending >= 0 ? ", new one asked for" : "");
@@ -1662,6 +1813,7 @@ void scriptMain() {
         }
         if (!adopted && me.valid()) {
             adoptPool(fromVec(ENTITY::GET_ENTITY_COORDS(me, FALSE)));
+            removeLeftMarkers();
             freeLeftRoutes();
             adopted = true;
         }
