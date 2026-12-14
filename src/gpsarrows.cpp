@@ -206,6 +206,7 @@ struct Settings {
     bool arrowMarkers = true;      // the arrows on the road as race markers (the pink glowing chevron), not props
     float arrowMarkerScale = 1.5f;
     float arrowMarkerOpacity = 1.f;
+    float arrowMarkerThickness = 0.2f;  // the road chevrons this thick, a share of their own thickness (flatter)
     bool signMarkers = true;       // the turn signs as race markers
     float signMarkerScale = 3.f;
     float signMarkerOpacity = 1.f;
@@ -299,6 +300,7 @@ const char* kDefaultIni =
     "Marker=1                ; 1: the arrows are the game's pink glowing race chevrons. 0: the model above, a real prop\n"
     "MarkerScale=1.5         ; ... this big (1: the race chevron's own size)\n"
     "MarkerOpacity=1         ; ... this opaque (0 to 1)\n"
+    "MarkerThickness=0.2     ; ... and this thick, a share of the chevron's own thickness (lower: flatter on the road)\n"
     "WaypointColor=COLOR_PERSONAL ; ... coloured by this colour name on the way to your map waypoint (your waypoint colour)\n"
     "MissionColor=COLOR_PINK ; ... and by this one on the game's own routes (missions). Also COLOR_RED, COLOR_BLUE, ...\n"
     "Glow=0                  ; 1: the nearest arrows light the road around them\n"
@@ -420,6 +422,7 @@ void loadSettings() {
     S.arrowMarkers = iniI("Arrows", "Marker", 1) != 0;
     S.arrowMarkerScale = clampf(iniF("Arrows", "MarkerScale", 1.5f), 0.2f, 10.f);
     S.arrowMarkerOpacity = clampf(iniF("Arrows", "MarkerOpacity", 1.f), 0.f, 1.f);
+    S.arrowMarkerThickness = clampf(iniF("Arrows", "MarkerThickness", 0.2f), 0.05f, 1.f);
     S.waypointColor = iniStr("Arrows", "WaypointColor", "COLOR_PERSONAL");
     S.missionColor = iniStr("Arrows", "MissionColor", "COLOR_PINK");
     g_waypointColor = joaat(S.waypointColor.c_str());
@@ -724,7 +727,7 @@ bool markerModelReady() {
 
 // Creates a race chevron (handle 0) or moves one (handle given) to `pos` (the model's origin), turned by R, scaled.
 // Returns the handle (0: failed).
-int markerAt(int handle, const V3& pos, const M3& R, float scale, float opacity) {
+int markerAt(int handle, const V3& pos, const M3& R, float scale, float thick, float opacity) {
     alignas(16) static uint64_t desc[4] = {0, 0, 0x5BEAAD65474B79D6ull, 0};
     alignas(16) static unsigned char buf[0x80];
     memset(buf, 0, sizeof buf);
@@ -737,7 +740,7 @@ int markerAt(int handle, const V3& pos, const M3& R, float scale, float opacity)
     v4(0x18, pos, 0.f);
     memcpy(s + 0x28, &g_markerColor, 4);
     v4(0x38, toEuler(R), 0.f);
-    v4(0x48, V3(scale, scale, scale), scale);
+    v4(0x48, V3(scale, scale * thick, scale), scale);  // per model axis: the chevron's thickness is along y
     memcpy(s + 0x58, &opacity, 4);  // the opacity (1 by default)
     if (handle) return vh::invoke<bool>(0xF328ABEBE20D5E19ull, handle, (uint64_t)s) ? handle : 0;
     int h = vh::invoke<int>(0x3EE3A8EDB00C611Aull, (uint64_t)s);
@@ -771,6 +774,7 @@ struct Placement {
     int marker = 0;
     float scale = 1.f;      // markers: the size
     float opacity = 1.f;    // markers: how opaque
+    float thick = 1.f;      // markers: how thick, a share of the model's thickness
 };
 std::vector<Placement> g_places;  // the arrows on the road
 std::vector<Placement> g_signs;   // the turn signs above sharp turns
@@ -805,15 +809,16 @@ void orient(Placement& p) {
 bool posePlacement(Placement& p) {
     if (p.asMarker ? !markerModelReady() : !modelReady(p.model)) return false;
     const ModelInfo& mi = arrowModel(p);
-    float k = p.asMarker ? p.scale : 1.f;
+    V3 k = p.asMarker ? V3(p.scale, p.scale * p.thick, p.scale) : V3(1, 1, 1);  // per model axis, as markerAt
+    auto scaled = [&](const V3& c) { return V3(c.x * k.x, c.y * k.y, c.z * k.z); };
     V3 n = p.up;
     float lo = 1e9f, hi = -1e9f;
     for (int i = 0; i < 8; i++) {
         V3 c((i & 1) ? mi.mx.x : mi.mn.x, (i & 2) ? mi.mx.y : mi.mn.y, (i & 4) ? mi.mx.z : mi.mn.z);
-        float h = dot(p.rot.apply(c * k), n);
+        float h = dot(p.rot.apply(scaled(c)), n);
         lo = std::min(lo, h); hi = std::max(hi, h);
     }
-    V3 centre = p.rot.apply(mi.anchor() * k);
+    V3 centre = p.rot.apply(scaled(mi.anchor()));
     centre = centre - n * dot(centre, n);
     p.pos = p.road - centre + n * (-lo - (hi - lo) * S.sink + S.height);
     p.posed = true;
@@ -838,6 +843,7 @@ bool place(const Route& r, float s, float expectedZ, Placement* out, bool* groun
     p.asMarker = S.arrowMarkers;
     p.scale = S.arrowMarkerScale;
     p.opacity = S.arrowMarkerOpacity;
+    p.thick = S.arrowMarkerThickness;
     orient(p);
     posePlacement(p);
     *out = p;
@@ -884,7 +890,7 @@ void showPlacements(std::vector<Placement>& list, const V3& park, bool* spawned)
     for (auto& p : list) {
         if (p.slot >= 0 || p.marker || p.model < 0 || p.leaving) continue;
         if (p.asMarker) {  // a race marker: made where it stands, shown at once (markers do not fade)
-            if (p.posed) { p.marker = markerAt(0, p.pos, p.rot, p.scale, p.opacity); p.fade = 1.f; }
+            if (p.posed) { p.marker = markerAt(0, p.pos, p.rot, p.scale, p.thick, p.opacity); p.fade = 1.f; }
             continue;
         }
         int i = freeSlot(p.model);
@@ -1017,10 +1023,11 @@ std::string turnDebug(const Route& r, float s0) {
 bool poseSign(Placement& p) {
     if (p.asMarker ? !markerModelReady() : !modelReady(p.model)) return false;
     const ModelInfo& mi = arrowModel(p);
-    float k = p.asMarker ? p.scale : 1.f;
+    V3 k = p.asMarker ? V3(p.scale, p.scale * p.thick, p.scale) : V3(1, 1, 1);
     V3 left = norm(cross(V3(0, 0, 1), p.fwd));
     p.rot = orientationFor(p.dir > 0 ? left : -left, -p.fwd, mi);
-    p.pos = p.road + V3(0, 0, S.signHeight) - p.rot.apply(mi.anchor() * k);
+    V3 a = mi.anchor();
+    p.pos = p.road + V3(0, 0, S.signHeight) - p.rot.apply(V3(a.x * k.x, a.y * k.y, a.z * k.z));
     p.posed = true;
     return true;
 }
@@ -1097,7 +1104,7 @@ void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, boo
             p.fwd = turns[k].in;
             if (poseSign(p)) {
                 if (p.slot >= 0) setPose(g_pool[p.slot].e, p.pos, p.rot);
-                else if (p.marker) markerAt(p.marker, p.pos, p.rot, p.scale, p.opacity);
+                else if (p.marker) markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity);
             }
         } else if (!p.posed) {
             poseSign(p);
@@ -1395,7 +1402,7 @@ void update() {
     if (colour != g_markerColor) {
         g_markerColor = colour;
         for (auto* v : {&g_places, &g_signs})
-            for (auto& p : *v) if (p.marker) markerAt(p.marker, p.pos, p.rot, p.scale, p.opacity);
+            for (auto& p : *v) if (p.marker) markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity);
     }
 
     // keep every arrow still on the route and in range (an arrow keeps its world position); one that is not
