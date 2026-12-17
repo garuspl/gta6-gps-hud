@@ -215,6 +215,7 @@ struct Settings {
     bool turnSigns = true;
     bool signsFromGame = true;     // at the minimap route's own turn instructions (else, or without them: its shape)
     bool keepSigns = true;         // ... also at "keep left / right"
+    float keepAngle = 30.f;        // ... pointing this many degrees down from sideways, toward the lane
     float turnDegrees = 60.f;      // the route's turn (heading TurnLook metres before vs after) that makes a sign
     float turnLook = 15.f;
     float signHeight = 5.f;        // the floating arrow's centre above the road
@@ -318,6 +319,7 @@ const char* kDefaultIni =
     "Source=Game             ; Game: where the game's own directions say turn (the minimap route). Shape: wherever the\n"
     "                        ; route bends sharply (also used when the game gives no directions)\n"
     "Keep=1                  ; Game: a sign at \"keep left / right\" too\n"
+    "KeepAngle=30            ; ... pointing this many degrees down from sideways, toward the lane (0: like a turn)\n"
     "Marker=1                ; 1: the sign is the game's pink glowing race chevron. 0: the arrow model, highlighted\n"
     "MarkerScale=3           ; ... this big\n"
     "MarkerOpacity=1         ; ... this opaque (0 to 1)\n"
@@ -437,6 +439,7 @@ void loadSettings() {
     S.signMarkerOpacity = clampf(iniF("TurnSigns", "MarkerOpacity", 1.f), 0.f, 1.f);
     S.signsFromGame = _stricmp(iniStr("TurnSigns", "Source", "Game").c_str(), "Shape") != 0;
     S.keepSigns = iniI("TurnSigns", "Keep", 1) != 0;
+    S.keepAngle = clampf(iniF("TurnSigns", "KeepAngle", 30.f), 0.f, 80.f);
     S.turnDegrees = clampf(iniF("TurnSigns", "TurnDegrees", 60.f), 10.f, 170.f);
     S.turnLook = clampf(iniF("TurnSigns", "TurnLook", 15.f), 4.f, 60.f);
     S.signHeight = clampf(iniF("TurnSigns", "Height", 5.f), 0.5f, 30.f);
@@ -795,6 +798,7 @@ struct Placement {
     float fade = 0.f;    // 0..1, toward 1 while kept, toward 0 once leaving
     bool leaving = false;
     int dir = 0;         // turn signs: +1 a left turn, -1 a right one
+    bool keep = false;   // turn signs: a "keep left / right", pointing down toward the lane (KeepAngle)
     bool asMarker = false;  // a race marker (marker: its handle), not a pooled prop (slot)
     int marker = 0;
     float scale = 1.f;      // markers: the size
@@ -983,8 +987,10 @@ struct GpsInstruction { V3 at; int code; int side; };
 std::vector<GpsInstruction> g_gpsInstr;
 bool g_gpsInstrOk = false;
 
-struct Turn { float s; int dir; V3 in; float from, to; };  // where along the route, +1 left / -1 right, the heading
-                                                            // coming up to it, the stretch of route it covers
+struct Turn {  // where along the route, +1 left / -1 right, the heading coming up to it, the stretch of route it covers
+    float s; int dir; V3 in; float from, to;
+    bool keep = false;  // a "keep left / right" (the game's directions), not a turn
+};
 
 // How much the route turns at `s` (radians, positive left): from its heading 2 x TurnLook to TurnLook metres before
 // `s` to its heading TurnLook to 2 x TurnLook metres after. Measuring away from `s` spans a corner the minimap's route
@@ -1066,8 +1072,9 @@ bool poseSign(Placement& p) {
     if (p.asMarker ? !markerModelReady() : !modelReady(p.model)) return false;
     const ModelInfo& mi = arrowModel(p);
     V3 k = p.asMarker ? V3(p.scale, p.scale * p.thick, p.scale) : V3(1, 1, 1);
-    V3 left = norm(cross(V3(0, 0, 1), p.fwd));
-    p.rot = orientationFor(p.dir > 0 ? left : -left, -p.fwd, mi);
+    V3 left = norm(cross(V3(0, 0, 1), p.fwd)), side = p.dir > 0 ? left : -left;
+    float down = p.keep ? S.keepAngle * kDeg : 0.f;  // a "keep left / right" points down toward the lane, as road signs do
+    p.rot = orientationFor(side * cosf(down) - V3(0, 0, 1) * sinf(down), -p.fwd, mi);
     V3 a = mi.anchor();
     p.pos = p.road + V3(0, 0, S.signHeight) - p.rot.apply(V3(a.x * k.x, a.y * k.y, a.z * k.z));
     p.posed = true;
@@ -1087,6 +1094,7 @@ std::vector<Turn> instructionTurns(const Route& r, float lo, float hi) {
         Turn t;
         t.s = t.from = t.to = s;
         t.dir = in.side == 2 ? 1 : -1;
+        t.keep = in.code == 3;
         t.in = norm(flat(pointAt(r, s) - pointAt(r, std::max(0.f, s - S.turnLook))));
         if (len(t.in) < 0.5f) continue;
         out.push_back(t);
@@ -1141,9 +1149,10 @@ void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, boo
         p.s = turns[k].s;
         p.leaving = false;
         V3 c = pointAt(r, turns[k].s);
-        if (dist2d(c, p.road) > 2.f || len(turns[k].in - p.fwd) > 0.15f) {
+        if (dist2d(c, p.road) > 2.f || len(turns[k].in - p.fwd) > 0.15f || p.keep != turns[k].keep) {
             p.road = turnPoint(turns[k]);
             p.fwd = turns[k].in;
+            p.keep = turns[k].keep;
             if (poseSign(p)) {
                 if (p.slot >= 0) setPose(g_pool[p.slot].e, p.pos, p.rot);
                 else if (p.marker) p.marker = markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity * p.alpha / 8.f);
@@ -1163,6 +1172,7 @@ void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, boo
         Placement p;
         p.s = turns[k].s;
         p.dir = turns[k].dir;
+        p.keep = turns[k].keep;
         p.asMarker = S.signMarkers;
         p.scale = S.signMarkerScale;
         p.opacity = S.signMarkerOpacity;

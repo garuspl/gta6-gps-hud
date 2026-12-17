@@ -12,7 +12,7 @@ glowing chevrons on the road ahead that shows you where to go, through every tur
 - 🎨 **Colour-coded like your map.** The chevrons take your waypoint colour on the way to your own waypoint,
   and turn pink on mission routes.
 - 🪧 **Turn signs you can't miss.** Coming up to a turn, a keep left / right or a U-turn? A big chevron floats
-  above the junction like a road sign, pointing the way.
+  above the junction like a road sign, pointing the way, and down toward your lane for a keep left / right.
 - 🏎️ **Keeps up with you.** The faster you drive, the further ahead the arrows reach and the more spread out
   they get, so you see the turn early without a wall of arrows.
 - ➡️ **Hugs the corners.** The arrows bunch up in bends, so the trail follows the curve instead of cutting
@@ -56,6 +56,7 @@ The most useful keys in `GpsArrows.ini` (each one is explained in the file):
 | `[Arrows] Fade` | `1` | The arrows and turn signs fade in and out, over `FadeTimeMs` (`0`: they appear and disappear at once) |
 | `[Arrows] Glow` | `0` | `1` makes the nearest arrows light up the road around them |
 | `[TurnSigns] Enabled` | `1` | The floating chevron above turns; `Keep=0` leaves out keep left / right, `Height` sets how high |
+| `[TurnSigns] KeepAngle` | `30` | Keep left / right signs point this many degrees down toward the lane, like road signs (`0`: like a turn) |
 | `[TurnSigns] MarkerScale` | `3` | The size of the turn sign (`MarkerOpacity` works here too) |
 
 Delete the file to get the defaults back.
