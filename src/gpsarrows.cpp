@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 #include "natives.h"
+#include "vise_menu_ext.h"
 
 namespace {
 
@@ -1592,10 +1593,327 @@ void reloadSettings() {
     logf("GpsArrows.ini changed: settings read again");
 }
 
+// =========================================================================================== the VISE menu page
+
+// Set one key in GpsArrows.ini, keeping the rest of the file as it is: the comment after the value stays (and lined up),
+// a key that is missing goes at the end of its section, a missing section at the end of the file.
+bool iniWrite(const char* sec, const char* key, const std::string& val) {
+    std::string path = iniPath(), text;
+    if (FILE* f = fopen(path.c_str(), "rb")) {
+        char b[4096];
+        size_t n;
+        while ((n = fread(b, 1, sizeof b, f)) > 0) text.append(b, n);
+        fclose(f);
+    }
+    const char* nl = text.find("\r\n") != std::string::npos || text.empty() ? "\r\n" : "\n";
+    size_t pos = 0, insertAt = std::string::npos;
+    bool inSec = false, done = false;
+    while (pos < text.size() && !done) {
+        size_t end = text.find('\n', pos);
+        size_t next = end == std::string::npos ? text.size() : end + 1;
+        size_t lineEnd = end == std::string::npos ? text.size() : end;
+        if (lineEnd > pos && text[lineEnd - 1] == '\r') lineEnd--;
+        std::string line = text.substr(pos, lineEnd - pos);
+        size_t a = line.find_first_not_of(" \t");
+        if (a != std::string::npos && line[a] == '[') {
+            size_t b = line.find(']', a);
+            std::string name = line.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1);
+            inSec = _stricmp(name.c_str(), sec) == 0;
+            if (inSec) insertAt = next;
+        } else if (inSec && a != std::string::npos) {
+            size_t eq = line.find('=');
+            if (line[a] != ';' && eq != std::string::npos) {
+                std::string k = line.substr(a, eq - a);
+                while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
+                if (_stricmp(k.c_str(), key) == 0) {
+                    size_t c = line.find(';', eq);
+                    std::string v = val;
+                    if (c != std::string::npos) {
+                        if (v.size() + 1 < c - eq - 1) v.append(c - eq - 1 - v.size(), ' ');
+                        else v += ' ';
+                        v += line.substr(c);
+                    }
+                    text.replace(pos, lineEnd - pos, line.substr(0, eq + 1) + v);
+                    done = true;
+                    break;
+                }
+            }
+            insertAt = next;
+        }
+        pos = next;
+    }
+    if (!done) {
+        std::string add = std::string(key) + "=" + val + nl;
+        if (insertAt == std::string::npos) {
+            if (!text.empty() && text.back() != '\n') text += nl;
+            text += std::string(nl) + "[" + sec + "]" + nl + add;
+        } else {
+            if (insertAt == text.size() && !text.empty() && text.back() != '\n') add = nl + add;
+            text.insert(insertAt, add);
+        }
+    }
+    std::string tmp = path + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
+    ok = fclose(f) == 0 && ok;
+    if (!ok || !MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileA(tmp.c_str());
+        logf("could not save [%s] %s to %s", sec, key, path.c_str());
+        return false;
+    }
+    return true;
+}
+
+// vise-menu (VISE's in-game menu) shows these rows under Extensions & Custom Menus > GPS Heads-Up Display. A change is saved to
+// GpsArrows.ini (that key only) and the settings are read again, as when the file is saved by hand. vise-menu calls
+// back on one of its own ticks: the callbacks only note the value, and the script loop saves it a moment after the
+// last change (holding a slider's arrow key gives one save, not one per step).
+enum class RowKind { Header, Toggle, Int, Float, List };
+struct MenuOption { const char* label; const char* value; };
+
+struct MenuRow {
+    RowKind kind;
+    const char* sec;
+    const char* key;
+    const char* label;
+    const char* desc;
+    float def, lo, hi, step;  // a list's def is an option index
+    const MenuOption* opts;
+    int nopts;
+    bool live;  // applied at once, without reading the settings again (Enabled, Debug)
+    vise_menu_ext_handle_t h{0};
+    std::atomic<float> value{0.f};
+    std::atomic<bool> pending{false};
+    std::string custom;  // a list value in the .ini that is none of opts: offered as one more option
+};
+
+const MenuOption kLooks[] = {{"Race chevrons", "1"}, {"LED arrows", "0"}};
+const MenuOption kColors[] = {{"Waypoint colour", "COLOR_PERSONAL"}, {"Pink", "COLOR_PINK"}, {"Red", "COLOR_RED"},
+                              {"Blue", "COLOR_BLUE"}, {"Orange", "COLOR_ORANGE"}};
+constexpr int kNColors = sizeof kColors / sizeof kColors[0];
+
+MenuRow g_rows[] = {
+    {RowKind::Header, nullptr, nullptr, "General", nullptr, 0, 0, 0, 0, nullptr, 0, false},
+    {RowKind::Toggle, "General", "Enabled", "Show the arrows", "The arrows on the road along your GPS route, and the turn signs. F7 switches them until the game restarts.", 1, 0, 1, 1, nullptr, 0, true},
+    {RowKind::Toggle, "General", "RoadVehiclesOnly", "Only in road vehicles", "Hide the arrows outside cars, bikes and trucks.", 1, 0, 1, 1, nullptr, 0, false},
+    {RowKind::Toggle, "General", "Debug", "Debug line", "Route info at the bottom of the screen and in vise.log.", 0, 0, 1, 1, nullptr, 0, true},
+
+    {RowKind::Header, nullptr, nullptr, "Arrows on the road", nullptr, 0, 0, 0, 0, nullptr, 0, false},
+    {RowKind::List, "Arrows", "Marker", "Look", "Race chevrons: the game's glowing chevrons. LED arrows: an arrow prop lying on the road.", 0, 0, 0, 0, kLooks, 2, false},
+    {RowKind::Float, "Arrows", "MarkerScale", "Size", "Chevron size (1: the race chevron's own size).", 1.5f, 0.5f, 5.f, 0.1f, nullptr, 0, false},
+    {RowKind::Float, "Arrows", "MarkerOpacity", "Opacity", "How opaque the chevrons are.", 1.f, 0.1f, 1.f, 0.05f, nullptr, 0, false},
+    {RowKind::Float, "Arrows", "MarkerThickness", "Thickness", "A share of the chevron's own thickness. Lower: flatter on the road.", 0.2f, 0.05f, 1.f, 0.05f, nullptr, 0, false},
+    {RowKind::Int, "Arrows", "MarkerTilt", "Tilt (degrees)", "The chevrons lean back toward you, tip up, by this much.", 0, 0, 80, 5, nullptr, 0, false},
+    {RowKind::List, "Arrows", "WaypointColor", "Colour to waypoint", "Their colour on the way to your map waypoint.", 0, 0, 0, 0, kColors, kNColors, false},
+    {RowKind::List, "Arrows", "MissionColor", "Colour on missions", "Their colour on the game's own routes, such as missions.", 1, 0, 0, 0, kColors, kNColors, false},
+    {RowKind::Int, "Arrows", "Spacing", "Spacing (m)", "Metres between arrows when slow.", 18, 4, 60, 1, nullptr, 0, false},
+    {RowKind::Float, "Arrows", "SpacingSeconds", "Spacing at speed (s)", "At speed, this many seconds of driving between arrows (0: always the spacing above).", 0.8f, 0.f, 3.f, 0.1f, nullptr, 0, false},
+    {RowKind::Int, "Arrows", "MinDistance", "Nearest (m)", "No arrows closer to the car than this.", 15, 0, 60, 1, nullptr, 0, false},
+    {RowKind::Int, "Arrows", "MaxDistance", "Farthest (m)", "No arrows further than this when slow (more at speed).", 65, 20, 200, 5, nullptr, 0, false},
+    {RowKind::Int, "Arrows", "MaxCount", "Most arrows", "At most this many arrows at once.", 10, 1, 30, 1, nullptr, 0, false},
+    {RowKind::Toggle, "Arrows", "Fade", "Fade in and out", "Arrows and signs fade instead of popping in and out.", 1, 0, 1, 1, nullptr, 0, false},
+    {RowKind::Int, "Arrows", "FadeTimeMs", "Fade time (ms)", "How long a fade takes.", 400, 50, 2000, 50, nullptr, 0, false},
+
+    {RowKind::Header, nullptr, nullptr, "Turn signs", nullptr, 0, 0, 0, 0, nullptr, 0, false},
+    {RowKind::Toggle, "TurnSigns", "Enabled", "Turn signs", "An arrow floating high above each turn, pointing left or right.", 1, 0, 1, 1, nullptr, 0, false},
+    {RowKind::Toggle, "TurnSigns", "Keep", "Keep left / right signs", "A sign where the directions say keep left or right, too.", 1, 0, 1, 1, nullptr, 0, false},
+    {RowKind::Int, "TurnSigns", "KeepAngle", "Keep sign angle", "Keep left / right signs point this many degrees down from sideways, toward the lane.", 30, 0, 80, 5, nullptr, 0, false},
+    {RowKind::Float, "TurnSigns", "MarkerScale", "Size", "Turn sign size.", 3.f, 0.5f, 10.f, 0.5f, nullptr, 0, false},
+    {RowKind::Float, "TurnSigns", "Height", "Height (m)", "How high above the road the sign floats.", 5.f, 0.5f, 30.f, 0.5f, nullptr, 0, false},
+    {RowKind::Int, "TurnSigns", "MaxDistance", "Shown from (m)", "A sign shows up when its turn is this close.", 130, 20, 400, 10, nullptr, 0, false},
+};
+
+const char kMenuPage[] = "gpsarrows";
+const vise_menu_ext_v1* g_menu = nullptr;
+vise_menu_ext_handle_t g_menuPage = 0;
+std::atomic<ULONGLONG> g_menuChangedAt{0};
+std::atomic<bool> g_menuReset{false};
+
+const vise_menu_ext_v1* menuExt() {
+    HMODULE m = GetModuleHandleW(L"vise-menu.asi");
+    if (!m) return nullptr;
+    auto get = reinterpret_cast<vise_menu_get_ext_v1_fn>(GetProcAddress(m, "vise_menu_get_ext_v1"));
+    const vise_menu_ext_v1* e = get ? get() : nullptr;
+    // number, list and header rows came with menu extension ABI 1.2
+    if (!e || e->abi_major != VISE_MENU_EXT_ABI_MAJOR ||
+        e->size < offsetof(vise_menu_ext_v1, set_list_index) + sizeof(e->set_list_index))
+        return nullptr;
+    return e;
+}
+
+void menuNote(void* user, float v) {
+    auto* r = static_cast<MenuRow*>(user);
+    r->value = v;
+    r->pending = true;
+    g_menuChangedAt = GetTickCount64();
+}
+void VISE_CALL onMenuToggle(void* u, int32_t v) { menuNote(u, v ? 1.f : 0.f); }
+void VISE_CALL onMenuInt(void* u, int32_t v) { menuNote(u, (float)v); }
+void VISE_CALL onMenuFloat(void* u, float v) { menuNote(u, v); }
+void VISE_CALL onMenuReset(void*) {
+    g_menuReset = true;
+    g_menuChangedAt = GetTickCount64();
+}
+
+// the row's value as GpsArrows.ini has it (Enabled and Debug: as they are now, F7 and the debug key included)
+float menuValueNow(MenuRow& r) {
+    if (r.sec && !strcmp(r.sec, "General") && !strcmp(r.key, "Enabled")) return S.enabled ? 1.f : 0.f;
+    if (r.sec && !strcmp(r.sec, "General") && !strcmp(r.key, "Debug")) return S.debug ? 1.f : 0.f;
+    switch (r.kind) {
+    case RowKind::Toggle: return iniI(r.sec, r.key, (int)r.def) != 0 ? 1.f : 0.f;
+    case RowKind::Int:
+    case RowKind::Float: return clampf(iniF(r.sec, r.key, r.def), r.lo, r.hi);
+    case RowKind::List: {
+        std::string v = iniStr(r.sec, r.key, r.opts[(int)r.def].value);
+        for (int i = 0; i < r.nopts; i++)
+            if (_stricmp(v.c_str(), r.opts[i].value) == 0) return (float)i;
+        if (!r.custom.empty() && _stricmp(v.c_str(), r.custom.c_str()) == 0) return (float)r.nopts;
+        return -1.f;  // a name the menu does not list
+    }
+    default: return 0.f;
+    }
+}
+
+std::string menuText(const MenuRow& r, float v) {
+    char b[48];
+    switch (r.kind) {
+    case RowKind::Toggle: return v > 0.5f ? "1" : "0";
+    case RowKind::Int: snprintf(b, sizeof b, "%d", (int)lroundf(v)); return b;
+    case RowKind::Float: {
+        int dec = 0;
+        for (float s = r.step; dec < 4 && fabsf(s - roundf(s)) > 0.001f; s *= 10.f) dec++;
+        snprintf(b, sizeof b, "%.*f", dec, v);
+        std::string t = b;
+        if (t.find('.') != std::string::npos) {
+            while (t.back() == '0') t.pop_back();
+            if (t.back() == '.') t.pop_back();
+        }
+        return t;
+    }
+    case RowKind::List: {
+        int i = (int)lroundf(v);
+        return i >= 0 && i < r.nopts ? r.opts[i].value : r.custom;
+    }
+    default: return "";
+    }
+}
+
+// show what the settings are now (after GpsArrows.ini was saved by hand, say)
+void menuShow(MenuRow& r) {
+    if (!g_menu || !r.h) return;
+    float v = menuValueNow(r);
+    r.value = v;
+    switch (r.kind) {
+    case RowKind::Toggle: g_menu->set_toggle_state(r.h, v > 0.5f); break;
+    case RowKind::Int: g_menu->set_int(r.h, (int)lroundf(v)); break;
+    case RowKind::Float: g_menu->set_float(r.h, v); break;
+    case RowKind::List: if (v >= 0) g_menu->set_list_index(r.h, (int)v); break;
+    default: break;
+    }
+}
+void menuShowAll() {
+    if (g_menu) for (MenuRow& r : g_rows) menuShow(r);
+}
+void menuShowKey(const char* sec, const char* key) {
+    for (MenuRow& r : g_rows)
+        if (r.sec && !strcmp(r.sec, sec) && !strcmp(r.key, key)) menuShow(r);
+}
+
+// Put the page into vise-menu, once it is loaded (it may load after this plugin). Called by the script loop.
+void menuAttach() {
+    if (g_menu) return;
+    const vise_menu_ext_v1* e = menuExt();
+    if (!e) return;
+    vise_menu_ext_handle_t page = 0;
+    if (e->register_submenu(kMenuPage, "GPS Heads-Up Display", "Arrows on the road along your GPS route, and turn signs above it. Saved to GpsArrows.ini.", &page) != VISE_OK)
+        return;
+    g_menu = e;
+    g_menuPage = page;
+    for (MenuRow& r : g_rows) {
+        r.h = 0;
+        r.pending = false;
+        if (r.kind == RowKind::List) {  // a colour name of the user's own stays choosable
+            r.custom.clear();
+            std::string v = iniStr(r.sec, r.key, r.opts[(int)r.def].value);
+            if (menuValueNow(r) < 0) r.custom = v;
+        }
+        float v = menuValueNow(r);
+        r.value = v;
+        vise_status_t st = VISE_OK;
+        switch (r.kind) {
+        case RowKind::Header: st = e->register_header(kMenuPage, r.label, &r.h); break;
+        case RowKind::Toggle: st = e->register_toggle(kMenuPage, r.label, r.desc, v > 0.5f, onMenuToggle, &r, &r.h); break;
+        case RowKind::Int:
+            st = e->register_int(kMenuPage, r.label, r.desc, (int)lroundf(v), (int)r.lo, (int)r.hi, (int)r.step, onMenuInt, &r, &r.h);
+            break;
+        case RowKind::Float: st = e->register_float(kMenuPage, r.label, r.desc, v, r.lo, r.hi, r.step, onMenuFloat, &r, &r.h); break;
+        case RowKind::List: {
+            const char* names[kNColors + 1];
+            std::string other = "Other: " + r.custom;
+            for (int i = 0; i < r.nopts; i++) names[i] = r.opts[i].label;
+            int n = r.nopts;
+            if (!r.custom.empty()) names[n++] = other.c_str();
+            st = e->register_list(kMenuPage, r.label, r.desc, names, n, v < 0 ? 0 : (int)v, onMenuInt, &r, &r.h);
+            break;
+        }
+        }
+        if (st != VISE_OK) {
+            logf("vise-menu refused the row %s (%s)", r.label, vise_status_name(st));
+            r.h = 0;
+        }
+    }
+    vise_menu_ext_handle_t reset = 0;
+    e->register_action(kMenuPage, "Restore defaults", "Puts every setting on this page back to its default.", onMenuReset, nullptr, &reset);
+    logf("settings page added to vise-menu (Extensions & Custom Menus > GPS Heads-Up Display)");
+}
+
+// The plugin is unloading: take the page out, so vise-menu never calls into an unloaded plugin.
+void menuDetach() {
+    if (!g_menu) return;
+    if (menuExt() == g_menu && g_menuPage) g_menu->unregister_submenu(g_menuPage);  // its rows go with it
+    g_menu = nullptr;
+    g_menuPage = 0;
+    for (MenuRow& r : g_rows) r.h = 0;
+}
+
+// Save what was changed in the menu, once it has been left alone for a moment. Returns true when the settings must
+// be read again (Enabled and Debug alone are applied directly).
+bool menuSave(bool* saved) {
+    *saved = false;
+    ULONGLONG at = g_menuChangedAt;
+    if (!at || GetTickCount64() - at < 300) return false;
+    g_menuChangedAt = 0;
+    bool reload = false;
+    if (g_menuReset.exchange(false)) {
+        for (MenuRow& r : g_rows) {
+            if (r.kind == RowKind::Header) continue;
+            r.pending = false;
+            iniWrite(r.sec, r.key, menuText(r, r.def));
+        }
+        logf("vise-menu: settings back to their defaults");
+        *saved = true;
+        return true;
+    }
+    for (MenuRow& r : g_rows) {
+        if (!r.pending.exchange(false)) continue;
+        float v = r.value;
+        std::string t = menuText(r, v);
+        if (t.empty()) continue;
+        iniWrite(r.sec, r.key, t);
+        *saved = true;
+        logf("vise-menu: [%s] %s=%s", r.sec, r.key, t.c_str());
+        if (!strcmp(r.key, "Enabled") && !strcmp(r.sec, "General")) S.enabled = v > 0.5f;
+        else if (!strcmp(r.key, "Debug") && !strcmp(r.sec, "General")) S.debug = v > 0.5f;
+        else reload = true;
+    }
+    return reload;
+}
+
 void scriptMain() {
     loadSettings();
     bool adopted = false;
-    ULONGLONG lastLog = 0, lastIniCheck = 0;
+    ULONGLONG lastLog = 0, lastIniCheck = 0, lastMenuTry = 0;
     double frameMs = 0, peakMs = 0;
     FILETIME iniSeen = iniTime();
     for (;;) {
@@ -1608,7 +1926,21 @@ void scriptMain() {
                 iniSeen = t;
                 reloadSettings();
                 adopted = false;
+                menuShowAll();
             }
+        }
+        if (!g_menu && tick - lastMenuTry > 2000) {
+            lastMenuTry = tick;
+            menuAttach();
+        }
+        {
+            bool saved = false;
+            if (menuSave(&saved)) {
+                reloadSettings();
+                adopted = false;
+                menuShowAll();
+            }
+            if (saved) iniSeen = iniTime();  // saved here: no need to read it again
         }
         if (!adopted && me.valid()) {
             adoptPool(fromVec(ENTITY::GET_ENTITY_COORDS(me, FALSE)));
@@ -1618,9 +1950,10 @@ void scriptMain() {
         if (g_toggle) {
             g_toggle = false;
             S.enabled = !S.enabled;
+            menuShowKey("General", "Enabled");
             showNotification(S.enabled ? "GPS arrows on" : "GPS arrows off");
         }
-        if (g_debugToggle) { g_debugToggle = false; S.debug = !S.debug; }
+        if (g_debugToggle) { g_debugToggle = false; S.debug = !S.debug; menuShowKey("General", "Debug"); }
         if (adopted) {  // timed: the plugin's share of each frame, on the debug line
             LARGE_INTEGER a, b, fq;
             QueryPerformanceCounter(&a);
@@ -1702,4 +2035,7 @@ void gpsSetDir(const std::string& dir) { g_dir = dir; }
 void gpsMain() { scriptMain(); }
 void gpsKey(DWORD vk) { onKey(vk); }
 bool gpsDebugOn() { return S.debug; }
-void gpsShutdown() { flushMarkers(true); }  // VISE unloads the plugin: the marker file as it is now
+void gpsShutdown() {  // VISE unloads the plugin: the menu page goes, the marker file is written as it is now
+    menuDetach();
+    flushMarkers(true);
+}  // VISE unloads the plugin: the marker file as it is now
