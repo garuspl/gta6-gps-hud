@@ -706,18 +706,24 @@ void flushMarkers(bool now) {
     g_markersSavedAt = t;
     FILE* f = fopen(markerFile().c_str(), "w");
     if (!f) return;
+    fprintf(f, "pid %lu\n", (unsigned long)GetCurrentProcessId());  // handles only mean something in this game session
     for (int h : g_liveMarkers) fprintf(f, "%d\n", h);
     fclose(f);
 }
-// Removes the markers a previous load of the plugin left (hot reload, or a settings change it did not see).
+// Removes the markers a previous load of the plugin left (hot reload, or a settings change it did not see). Only from
+// this game session: the file starts with the game's process id, and after a restart the same handles may be the
+// game's own markers. (A file without that line is from a build before it, which only ran in this session.)
 void removeLeftMarkers() {
     FILE* f = fopen(markerFile().c_str(), "r");
     if (!f) return;
+    unsigned long pid = 0;
+    bool thisGame = fscanf(f, " pid %lu", &pid) != 1 || pid == (unsigned long)GetCurrentProcessId();
     int h, n = 0;
-    while (fscanf(f, "%d", &h) == 1) { vh::invoke<int>(0xAD5DE3C4D6CD6A2Cull, h); n++; }
+    while (thisGame && fscanf(f, "%d", &h) == 1) { vh::invoke<int>(0xAD5DE3C4D6CD6A2Cull, h); n++; }
     fclose(f);
     remove(markerFile().c_str());
-    if (n) logf("removed %d markers left by the last load", n);
+    if (!thisGame) logf("the marker list is from another game session (process %lu): left alone", pid);
+    else if (n) logf("removed %d markers left by the last load", n);
 }
 
 bool markerModelReady() {
