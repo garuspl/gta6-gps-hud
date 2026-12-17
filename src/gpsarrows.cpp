@@ -1446,13 +1446,18 @@ void update() {
     }
     std::sort(g_places.begin(), g_places.end(), [](const Placement& a, const Placement& b) { return a.s < b.s; });
     int kept = 0;
-    const Placement* last = nullptr;  // the furthest kept arrow
+    const Placement* last = nullptr;   // the furthest kept arrow
+    const Placement* first = nullptr;  // ... and the nearest
     for (auto& p : g_places) {
         if (p.leaving) continue;
         if (kept >= maxCount) { p.leaving = true; continue; }
         kept++;
+        if (!first) first = &p;
         last = &p;
     }
+    // (copied: adding arrows below can move g_places)
+    bool haveFirst = first != nullptr;
+    float firstS = first ? first->s : 0.f, firstZ = first ? first->road.z : 0.f;
 
     lap(1);
     // new arrows continue one step after the last
@@ -1464,6 +1469,23 @@ void update() {
         refZ = groundAt(car.x, car.y, car.z + 1.f, &gz, &n) && fabsf(gz - car.z) < 3.f ? gz : car.z - 0.7f;
     }
     float next = !last ? s0 + S.minDistance + 1.f : refS + arrowStep(r, refS);
+    // the car came back along the route (reversing): arrows again between it and the nearest one, a step at a time
+    // back from that one. Driving on never does this: the nearest arrow is dropped within a step of KeepDistance. Past
+    // MaxCount here, the furthest are dropped next frame (the nearest are kept).
+    if (haveFirst) {
+        float lo = s0 + S.minDistance + 1.f, bS = firstS, bZ = firstZ;
+        float prev = bS - arrowStep(r, std::max(0.f, bS - g_spacing));
+        while (prev >= lo && kept < 30) {
+            Placement p;
+            bool grounded;
+            if (!place(r, prev, bZ + pointAt(r, prev).z - pointAt(r, bS).z, &p, &grounded)) break;
+            g_places.push_back(p);
+            kept++;
+            bS = prev;
+            bZ = p.road.z;
+            prev -= arrowStep(r, std::max(0.f, prev - g_spacing));
+        }
+    }
     while (next <= end && kept < maxCount) {
         float expectedZ = refZ + pointAt(r, next).z - pointAt(r, refS).z;
         Placement p;
