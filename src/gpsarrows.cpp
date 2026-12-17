@@ -693,15 +693,16 @@ std::string markerFile() {
     GetTempPathA(MAX_PATH, t);
     return std::string(t) + "GpsArrows.markers";
 }
-// The file is written at most every 500 ms (and when the plugin is unloaded), not at every change: a fade remakes a
-// marker eight times, and a file write each time cost far more than the markers themselves.
+// The file is written when VISE unloads the plugin (gpsShutdown), which is when a new load needs it, and otherwise at
+// most every 10 s while markers change (in case the plugin goes without that call). Never at every change: a fade
+// remakes a marker eight times, and a file write each time cost far more than the markers themselves.
 bool g_markersDirty = false;
 ULONGLONG g_markersSavedAt = 0;
 void saveMarkers() { g_markersDirty = true; }
 void flushMarkers(bool now) {
     if (!g_markersDirty) return;
     ULONGLONG t = GetTickCount64();
-    if (!now && t - g_markersSavedAt < 500) return;
+    if (!now && t - g_markersSavedAt < 10000) return;
     g_markersDirty = false;
     g_markersSavedAt = t;
     FILE* f = fopen(markerFile().c_str(), "w");
