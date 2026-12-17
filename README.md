@@ -53,6 +53,7 @@ The most useful keys in `GpsArrows.ini` (each one is explained in the file):
 | `[Arrows] Spacing` | `18` | Metres between arrows ... |
 | `[Arrows] SpacingSeconds` | `0.8` | ... or at speed, this many seconds of driving between them (`0`: always `Spacing`) |
 | `[Arrows] MaxDistance` | `65` | How far ahead the arrows reach (plus `SpeedLookahead` seconds of driving) |
+| `[Arrows] Fade` | `1` | The arrows and turn signs fade in and out, over `FadeTimeMs` (`0`: they appear and disappear at once) |
 | `[Arrows] Glow` | `0` | `1` makes the nearest arrows light up the road around them |
 | `[TurnSigns] Enabled` | `1` | The floating chevron above turns; `Keep=0` leaves out keep left / right, `Height` sets how high |
 | `[TurnSigns] MarkerScale` | `3` | The size of the turn sign (`MarkerOpacity` works here too) |
@@ -62,8 +63,7 @@ Delete the file to get the defaults back.
 ### LED arrows on the road
 
 Prefer something closer to the ground? The chevrons can be swapped for glowing LED arrows lying flat on the
-asphalt. They follow the slope of the road, cars and buildings can hide them, and they fade in and out
-smoothly. To switch, set in `GpsArrows.ini`:
+asphalt. They follow the slope of the road, and cars and buildings can hide them. To switch, set in `GpsArrows.ini`:
 ```
 [Arrows]
 Marker=0
@@ -77,7 +77,6 @@ arrows. These keys then set the LED arrows' look:
 | Key | Default | What it does |
 | --- | --- | --- |
 | `[Arrows] Highlight` | `1` | The glow; `HighlightColor` and `HighlightBrightness` set its look |
-| `[Arrows] Fade` | `1` | Fade in and out, over `FadeTimeMs` |
 
 ## Building from source
 

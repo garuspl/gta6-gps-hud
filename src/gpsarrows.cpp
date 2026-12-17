@@ -295,8 +295,8 @@ const char* kDefaultIni =
     "Highlight=1             ; the game's glowing-object highlight on the arrows (an LED / neon look)\n"
     "HighlightColor=255,255,255 ; its colour (one colour for all highlighted objects in the game) ...\n"
     "HighlightBrightness=40  ; ... times this\n"
-    "Fade=1                  ; fade in when placed and out when dropped (never left see-through: that shimmers)\n"
-    "FadeTimeMs=400\n"
+    "Fade=1                  ; fade the arrows and turn signs in when placed and out when dropped ...\n"
+    "FadeTimeMs=400          ; ... over this many milliseconds\n"
     "KeepDistance=           ; drop an arrow when it is this close ahead (negative: behind the car). Empty: MinDistance\n"
     "Marker=1                ; 1: the arrows are the game's pink glowing race chevrons. 0: the model above, a real prop\n"
     "MarkerScale=1.5         ; ... this big (1: the race chevron's own size)\n"
@@ -676,8 +676,9 @@ void setPose(Object e, const V3& pos, const M3& R) {
 // =========================================================================================== race markers
 
 // The pink glowing race chevrons are engine markers, not props: GRAPHICS::_CREATE_MARKER (0x3EE3A8EDB00C611A) takes
-// a pointer to a typed script struct and returns a handle; _MODIFY_MARKER (0xF328ABEBE20D5E19: handle, struct) moves
-// one; _REMOVE_MARKER (0xAD5DE3C4D6CD6A2C) removes it. The struct's first qword points at a type descriptor whose
+// a pointer to a typed script struct and returns a handle; _REMOVE_MARKER (0xAD5DE3C4D6CD6A2C) removes it. A marker
+// can't be changed in place: _MODIFY_MARKER (0xF328ABEBE20D5E19) only takes four small one-value structs of its own
+// and refuses this one, so a marker that moves, fades or changes colour is made again. The struct's first qword points at a type descriptor whose
 // +0x10 is the struct type's id; for a model marker (0x5BEAAD65474B79D6): +0x08 the marker type's hash, +0x18 its
 // position, +0x28 a colour name's hash, +0x38 its rotation (radians, as SET_ENTITY_ROTATION), +0x48 its scale, +0x58
 // its opacity (0 to 1). The engine reads 16-byte fields aligned, so the struct sits at 8 mod 16. Marker type 0x0C5B4035 draws
@@ -728,8 +729,8 @@ bool markerModelReady() {
     return g_markerModel.ready;
 }
 
-// Creates a race chevron (handle 0) or moves one (handle given) to `pos` (the model's origin), turned by R, scaled.
-// Returns the handle (0: failed).
+// Creates a race chevron at `pos` (the model's origin), turned by R, scaled, this opaque. Given a handle, that marker
+// is replaced (removed, then made again in the same frame). Returns the new handle (0: failed).
 int markerAt(int handle, const V3& pos, const M3& R, float scale, float thick, float opacity) {
     alignas(16) static uint64_t desc[4] = {0, 0, 0x5BEAAD65474B79D6ull, 0};
     alignas(16) static unsigned char buf[0x80];
@@ -745,9 +746,13 @@ int markerAt(int handle, const V3& pos, const M3& R, float scale, float thick, f
     v4(0x38, toEuler(R), 0.f);
     v4(0x48, V3(scale, scale * thick, scale), scale);  // per model axis: the chevron's thickness is along y
     memcpy(s + 0x58, &opacity, 4);  // the opacity (1 by default)
-    if (handle) return vh::invoke<bool>(0xF328ABEBE20D5E19ull, handle, (uint64_t)s) ? handle : 0;
+    if (handle) {
+        vh::invoke<int>(0xAD5DE3C4D6CD6A2Cull, handle);
+        g_liveMarkers.erase(std::remove(g_liveMarkers.begin(), g_liveMarkers.end(), handle), g_liveMarkers.end());
+    }
     int h = vh::invoke<int>(0x3EE3A8EDB00C611Aull, (uint64_t)s);
-    if (h) { g_liveMarkers.push_back(h); saveMarkers(); }
+    if (h) g_liveMarkers.push_back(h);
+    if (h || handle) saveMarkers();
     return h;
 }
 void removeMarker(int handle) {
@@ -891,11 +896,18 @@ void hideAll(const V3& park) {
 
 // Gives each placement in `list` that has none an object (a free one of its model; with none free, one more is
 // spawned if nothing else was this frame, when `spawned` is given) and shows it there.
+// A race marker's fade, in eighths: it is made again at each step, not every frame
+int markerFadeStep(float fade) { return (int)roundf(clampf(fade, 0.f, 1.f) * 8.f); }
+
 void showPlacements(std::vector<Placement>& list, const V3& park, bool* spawned) {
     for (auto& p : list) {
         if (p.slot >= 0 || p.marker || p.model < 0 || p.leaving) continue;
-        if (p.asMarker) {  // a race marker: made where it stands, shown at once (markers do not fade)
-            if (p.posed) { p.marker = markerAt(0, p.pos, p.rot, p.scale, p.thick, p.opacity); p.fade = 1.f; }
+        if (p.asMarker) {  // a race marker: made where it stands, see-through, then faded in (fadePlacements)
+            if (p.posed) {
+                p.fade = S.fade ? 0.f : 1.f;
+                p.alpha = markerFadeStep(p.fade);
+                p.marker = markerAt(0, p.pos, p.rot, p.scale, p.thick, p.opacity * p.fade);
+            }
             continue;
         }
         int i = freeSlot(p.model);
@@ -914,18 +926,26 @@ void showPlacements(std::vector<Placement>& list, const V3& park, bool* spawned)
     }
 }
 
-// Fades placements in when placed and out when leaving, over FadeTimeMs, and drops those faded out. Never left part
-// see-through: the game draws a see-through prop dithered, and with DLSS / TAA that shimmers, worst when standing still.
+// Fades placements in when placed and out when leaving, over FadeTimeMs, and drops those faded out. A prop is never left
+// part see-through: the game draws a see-through prop dithered, and with DLSS / TAA that shimmers, worst when standing
+// still. A race marker fades by its opacity (MarkerOpacity times the fade), which draws cleanly.
 void fadePlacements(std::vector<Placement>& list, float dt, const V3& park) {
     float step = S.fade ? dt * 1000.f / S.fadeTimeMs : 1.f;
     for (int i = (int)list.size() - 1; i >= 0; i--) {
         Placement& p = list[i];
-        if (p.slot < 0) {
-            if (p.leaving) { releasePlace(p, park); list.erase(list.begin() + i); }  // a marker goes at once
+        if (p.slot < 0 && !p.marker) {
+            if (p.leaving) { releasePlace(p, park); list.erase(list.begin() + i); }  // nothing shown yet: goes at once
             continue;
         }
         p.fade = clampf(p.fade + (p.leaving ? -step : step), 0.f, 1.f);
         if (p.leaving && p.fade <= 0.f) { releasePlace(p, park); list.erase(list.begin() + i); continue; }
+        if (p.marker) {  // made again at each of a few opacity steps (it can't be changed in place)
+            int step8 = markerFadeStep(p.fade);
+            if (step8 == p.alpha) continue;
+            p.marker = markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity * step8 / 8.f);
+            p.alpha = step8;
+            continue;
+        }
         int alpha = (int)roundf(p.fade * 255.f);
         if (alpha == p.alpha) continue;
         Object e = g_pool[p.slot].e;
@@ -1109,7 +1129,7 @@ void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, boo
             p.fwd = turns[k].in;
             if (poseSign(p)) {
                 if (p.slot >= 0) setPose(g_pool[p.slot].e, p.pos, p.rot);
-                else if (p.marker) markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity);
+                else if (p.marker) p.marker = markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity * p.alpha / 8.f);
             }
         } else if (!p.posed) {
             poseSign(p);
@@ -1118,7 +1138,7 @@ void updateSigns(const Route& r, float s0, float speedExtra, const V3& park, boo
     for (int i = (int)g_signs.size() - 1; i >= 0; i--) {
         if (used[i] || g_signs[i].leaving) continue;
         Placement& p = g_signs[i];
-        if (p.slot < 0 || !S.fade) { releasePlace(p, park); g_signs.erase(g_signs.begin() + i); }
+        if ((p.slot < 0 && !p.marker) || !S.fade) { releasePlace(p, park); g_signs.erase(g_signs.begin() + i); }
         else p.leaving = true;
     }
     for (size_t k = 0; k < turns.size(); k++) {
@@ -1407,7 +1427,7 @@ void update() {
     if (colour != g_markerColor) {
         g_markerColor = colour;
         for (auto* v : {&g_places, &g_signs})
-            for (auto& p : *v) if (p.marker) markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity);
+            for (auto& p : *v) if (p.marker) p.marker = markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity * p.alpha / 8.f);
     }
 
     // keep every arrow still on the route and in range (an arrow keeps its world position); one that is not
@@ -1419,7 +1439,7 @@ void update() {
         p.s = ps;
         if (p.leaving) continue;
         if (pd > 2.f || ps < s0 + S.keepDistance || ps > end + g_spacing) {
-            if (p.slot < 0 || !S.fade || pd > 2.f) { releasePlace(p, park); g_places.erase(g_places.begin() + i); }
+            if ((p.slot < 0 && !p.marker) || !S.fade || pd > 2.f) { releasePlace(p, park); g_places.erase(g_places.begin() + i); }
             else p.leaving = true;
             continue;
         }
