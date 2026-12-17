@@ -26,13 +26,8 @@ void showNotification(const char* utf8);     // the game's own hint box (VISE::_
 // Debug status line on VISE's overlay (only drawn while Debug=1). Any thread.
 void setDebugText(const char* utf8);
 
-// The game image's base address (0 when unknown) and a fault-safe read of game memory.
+// The game image's base address (0 when unknown or not build 1.0.2.1).
 uint64_t gameImageBase();
-bool readGameMemory(uint64_t address, void* out, size_t n);
-// The same without checking the pages first (VirtualQuery is slow under the runner): only an access violation is
-// caught. For the game's own data structures, read often.
+// A read of game memory that catches an access violation (no page checks first: VirtualQuery is slow under the
+// runner). For the game's own data structures, read often.
 bool readGameMemoryFast(uint64_t address, void* out, size_t n);
-// ---- spawning. Creates a prop the way the game's own scripts do (CREATE_OBJECT_NO_OFFSET with the calling script
-// program's object task token) and waits for it (a few frames): script fiber only. FALSE when it failed (vise.log
-// says why). Build 1.0.2.1 only.
-BOOL spawnObject(uint64_t modelKey, Vector3 pos, Object* out);

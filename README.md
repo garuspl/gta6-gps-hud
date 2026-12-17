@@ -19,9 +19,9 @@ glowing chevrons on the road ahead that shows you where to go, through every tur
   across it.
 - 🚗 **Only when you're driving.** The arrows stay out of the way in boats, jet skis, helicopters, planes and
   trains.
-- ⚙️ **Make it yours.** Press **F7** to switch it on or off. Size, transparency, colours and spacing can all be
-  changed in `GpsArrows.ini`, and your changes show up in game as soon as you save. You can also swap the
-  chevrons for LED arrows lying flat on the asphalt (see [LED arrows on the road](#led-arrows-on-the-road)).
+- ⚙️ **Make it yours.** Press **F7** to switch it on or off. Size, transparency, colours, spacing and fading
+  can all be changed in game from the VISE menu, and you see the result straight away. Prefer a text file?
+  Everything is in `GpsArrows.ini` too.
 
 Set a waypoint (or start a mission) and drive.
 
@@ -37,13 +37,28 @@ arrows, and `vise.log` says why.
 
 ## Settings
 
-The most useful keys in `GpsArrows.ini` (each one is explained in the file):
+### In the game
+
+Open the VISE menu and go to **Extensions & Custom Menus → GPS Heads-Up Display**. There you can:
+
+- switch the arrows on or off, and choose whether they show only in road vehicles
+- change the chevrons' size, opacity, thickness, tilt and spacing, and how near and far they reach
+- pick their colour for your own waypoint and for mission routes
+- turn fading on or off and set how long it takes
+- set up the turn signs: on or off, keep left / right signs and their angle, size, height and distance
+- put everything back with **Restore defaults**
+
+Changes apply at once and are saved to `GpsArrows.ini`, so they're still there next time. Only the changed values
+are written: the rest of the file, comments included, stays as it is.
+
+### In `GpsArrows.ini`
+
+The file has a few more settings than the menu. The most useful keys (each one is explained in the file):
 
 | Key | Default | What it does |
 | --- | --- | --- |
 | `[General] ToggleKey` | `F7` | Turns the HUD on and off |
 | `[General] RoadVehiclesOnly` | `1` | Hides the arrows outside cars, bikes and trucks |
-| `[Arrows] Marker` | `1` | `1`: race chevrons. `0`: LED arrows on the road (see below) |
 | `[Arrows] MarkerScale` | `1.5` | The size of the chevrons on the road |
 | `[Arrows] MarkerOpacity` | `1` | How opaque they are, `0` to `1` (`0.3` gives a subtle look) |
 | `[Arrows] MarkerThickness` | `0.2` | How thick they are, as a share of the chevron's normal thickness (lower: flatter on the road) |
@@ -59,25 +74,7 @@ The most useful keys in `GpsArrows.ini` (each one is explained in the file):
 | `[TurnSigns] KeepAngle` | `30` | Keep left / right signs point this many degrees down toward the lane, like road signs (`0`: like a turn) |
 | `[TurnSigns] MarkerScale` | `3` | The size of the turn sign (`MarkerOpacity` works here too) |
 
-Delete the file to get the defaults back.
-
-### LED arrows on the road
-
-Prefer something closer to the ground? The chevrons can be swapped for glowing LED arrows lying flat on the
-asphalt. They follow the slope of the road, and cars and buildings can hide them. To switch, set in `GpsArrows.ini`:
-```
-[Arrows]
-Marker=0
-
-[TurnSigns]
-Marker=0
-```
-The `[TurnSigns]` line is optional: leave it at `1` to keep the race chevron as the turn sign above the LED
-arrows. These keys then set the LED arrows' look:
-
-| Key | Default | What it does |
-| --- | --- | --- |
-| `[Arrows] Highlight` | `1` | The glow; `HighlightColor` and `HighlightBrightness` set its look |
+Delete the file to get the defaults back. Saving the file while the game runs applies it within a second.
 
 ## Building from source
 
@@ -103,8 +100,7 @@ the tag message as its notes. If the tag has no message, the notes list the comm
 ## Troubleshooting
 
 - No arrows? The mod only follows the route your minimap shows, so check that the minimap has one.
-- Set `Debug=1` in `GpsArrows.ini` to show what the mod sees (route, arrow count) on screen and in `vise.log`.
-- With LED arrows (`Marker=0`), if the frame rate drops while driving, try `Highlight=0`.
+- Turn on **Debug line** in the menu (or set `Debug=1` in `GpsArrows.ini`) to show what the mod sees (route, arrow count) on screen and in `vise.log`.
 - Each load writes a line with the plugin's version to `vise.log`. If the arrows never appear, look there
   for lines starting with `GpsArrows`.
 
