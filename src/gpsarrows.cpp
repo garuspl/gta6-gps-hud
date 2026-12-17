@@ -1425,6 +1425,10 @@ void update() {
     static int s0Route = -1;
     if (r.id == s0Route) project(r, car, &s0, &off, g_s0 - 150.f, g_s0 + 400.f);
     if (r.id != s0Route || off > 20.f) project(r, car, &s0, &off);
+    // going back along the route (reversing): its distance along this route went down since last frame
+    static ULONGLONG backAt = 0;
+    if (r.id == s0Route && s0 < g_s0 - 0.05f) backAt = now;
+    bool goingBack = backAt && now - backAt < 3000;
     s0Route = r.id;
     g_s0 = s0;
     if (off > 20.f) { g_status = "off the route"; hideAll(park); return; }
@@ -1486,10 +1490,11 @@ void update() {
         refZ = groundAt(car.x, car.y, car.z + 1.f, &gz, &n) && fabsf(gz - car.z) < 3.f ? gz : car.z - 0.7f;
     }
     float next = !last ? s0 + S.minDistance + 1.f : refS + arrowStep(r, refS);
-    // the car came back along the route (reversing): arrows again between it and the nearest one, a step at a time
-    // back from that one. Driving on never does this: the nearest arrow is dropped within a step of KeepDistance. Past
-    // MaxCount here, the furthest are dropped next frame (the nearest are kept).
-    if (haveFirst) {
+    // the car went back along the route (reversing, or in the last 3 s): arrows again between it and the nearest one, a
+    // step at a time back from that one. Only then: driving on, a step measured back from the nearest arrow in a bend can
+    // come out shorter than the one it was placed with, and an arrow would appear just ahead of the one being dropped.
+    // Past MaxCount here, the furthest are dropped next frame (the nearest are kept).
+    if (haveFirst && goingBack) {
         float lo = s0 + S.minDistance + 1.f, bS = firstS, bZ = firstZ;
         float prev = bS - arrowStep(r, std::max(0.f, bS - g_spacing));
         while (prev >= lo && kept < 30) {
