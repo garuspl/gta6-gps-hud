@@ -693,7 +693,17 @@ std::string markerFile() {
     GetTempPathA(MAX_PATH, t);
     return std::string(t) + "GpsArrows.markers";
 }
-void saveMarkers() {
+// The file is written at most every 500 ms (and when the plugin is unloaded), not at every change: a fade remakes a
+// marker eight times, and a file write each time cost far more than the markers themselves.
+bool g_markersDirty = false;
+ULONGLONG g_markersSavedAt = 0;
+void saveMarkers() { g_markersDirty = true; }
+void flushMarkers(bool now) {
+    if (!g_markersDirty) return;
+    ULONGLONG t = GetTickCount64();
+    if (!now && t - g_markersSavedAt < 500) return;
+    g_markersDirty = false;
+    g_markersSavedAt = t;
     FILE* f = fopen(markerFile().c_str(), "w");
     if (!f) return;
     for (int h : g_liveMarkers) fprintf(f, "%d\n", h);
@@ -1593,6 +1603,7 @@ void scriptMain() {
             LARGE_INTEGER a, b, fq;
             QueryPerformanceCounter(&a);
             update();
+            flushMarkers(false);
             QueryPerformanceCounter(&b);
             QueryPerformanceFrequency(&fq);
             double ms = (b.QuadPart - a.QuadPart) * 1000.0 / fq.QuadPart;
@@ -1669,3 +1680,4 @@ void gpsSetDir(const std::string& dir) { g_dir = dir; }
 void gpsMain() { scriptMain(); }
 void gpsKey(DWORD vk) { onKey(vk); }
 bool gpsDebugOn() { return S.debug; }
+void gpsShutdown() { flushMarkers(true); }  // VISE unloads the plugin: the marker file as it is now

@@ -27,6 +27,7 @@ void gpsSetDir(const std::string& dir);
 void gpsMain();  // the script: loops forever with WAIT
 void gpsKey(DWORD vk);
 bool gpsDebugOn();
+void gpsShutdown();  // the plugin is being unloaded: write what must outlive it
 
 namespace {
 
@@ -456,6 +457,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     if (vise_handle_valid(g_hudH) && host->unregister_hud) host->unregister_hud(host->ctx, g_hudH);
     if (vise_handle_valid(g_keyH) && host->unregister_key) host->unregister_key(host->ctx, g_keyH);
     if (vise_handle_valid(g_fiber) && host->unregister_script) host->unregister_script(host->ctx, g_fiber);
+    gpsShutdown();
     g_hudH = g_keyH = g_fiber = vise_handle_t{};
     g_host = nullptr;
 }
