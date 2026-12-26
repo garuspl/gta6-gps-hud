@@ -51,6 +51,17 @@ Open the VISE menu and go to **Extensions & Custom Menus → GPS Heads-Up Displa
 Changes apply at once and are saved to `GpsArrows.ini`, so they're still there next time. Only the changed values
 are written: the rest of the file, comments included, stays as it is.
 
+### In the game's own settings (optional)
+
+If you use [Native Settings](https://gitlab.com/rdtg/native-settings), you can also change the main settings from the
+game's Settings menu: arrows on or off, opacity, size and turn signs. You need a version newer than 0.2.2, one that
+supports `section` in its XML. With 0.2.2 or older, don't add these rows: the whole menu would stop loading.
+
+1. With the game closed, open `NativeSettings.xml` in VISE's `plugins` folder.
+2. Copy the content of [docs/native-settings.xml](docs/native-settings.xml) into one of its tabs, just before `</tab>`.
+
+`GpsArrows.ini` must be in the same folder as `NativeSettings.xml`.
+
 ### In `GpsArrows.ini`
 
 The file has a few more settings than the menu. The most useful keys (each one is explained in the file):
@@ -108,6 +119,8 @@ the tag message as its notes. If the tag has no message, the notes list the comm
 
 - [VISE](https://github.com/letilav0/VISE) by letilav0 (MIT), whose C ABI header is in `sdk/vise.h`.
 - ViceHook by Ethan Aldrich (MIT), whose native wrappers are in `sdk/natives.h`, `nativecaller.h` and `types.h`.
+- [Native Settings](https://gitlab.com/rdtg/native-settings) by rdtg, the mod behind the optional rows in the game's
+  Settings menu.
 - Native names and hashes from the community native database (CC BY 4.0).
 
 The licences are in `sdk/LICENSE-*`. This is a fan-made mod, not affiliated with Rockstar Games.
