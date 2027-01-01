@@ -567,6 +567,7 @@ struct Placement {
     V3 tip;              // turn sweep: the way the arrow's tip points
     V3 face;             // ... and the way its face points (toward the driver who is to see it)
     bool seen = true;    // turn sweep: seen from the car now (with hysteresis, so it does not blink)
+    bool onGround = true; // turn sweep: `road` is on the ground found there (false: not streamed in yet, look again)
 };
 std::vector<Placement> g_places;  // the arrows on the road
 std::vector<Placement> g_signs;   // the turn signs above sharp turns
@@ -676,8 +677,9 @@ int markerFadeStep(float fade) { return (int)roundf(clampf(fade, 0.f, 1.f) * 8.f
 
 // Makes a marker for each placement in `list` that has none: where it stands, see-through, then faded in
 // (fadePlacements).
-void showPlacements(std::vector<Placement>& list) {
+void showPlacements(std::vector<Placement>& list, size_t maxLive = 64) {
     for (auto& p : list) {
+        if (g_liveMarkers.size() >= maxLive) break;  // the engine has 64, shared with the game's own races
         if (p.marker || p.leaving || !p.posed || !p.seen) continue;
         if (p.alpha < 0) p.fade = S.fade ? 0.f : 1.f;  // a sweep arrow coming back into view keeps its fade
         p.alpha = markerFadeStep(p.fade);
@@ -718,6 +720,7 @@ bool g_gpsInstrOk = false;
 struct Turn {  // where along the route, +1 left / -1 right, the heading coming up to it, the stretch of route it covers
     float s; int dir; V3 in; float from, to;
     bool keep = false;  // a "keep left / right" (the game's directions), not a turn
+    bool uturn = false; // the game's directions call it a U-turn
 };
 
 // How much the route turns at `s` (radians, positive left): from its heading 2 x TurnLook to TurnLook metres before
@@ -810,9 +813,9 @@ bool poseSign(Placement& p) {
 }
 
 // The turns the game's own directions give between `lo` and `hi` along the minimap route: turn, U-turn and (with
-// Keep) keep left / right. Two the same way close together (a U-turn the game gives as two) are one sign, at the
-// first.
-std::vector<Turn> instructionTurns(const Route& r, float lo, float hi) {
+// Keep) keep left / right. With `merge`, two the same way close together (a U-turn the game gives as two) are one, at
+// the first.
+std::vector<Turn> instructionTurns(const Route& r, float lo, float hi, bool merge) {
     std::vector<Turn> out;
     for (const GpsInstruction& in : g_gpsInstr) {
         if ((in.side != 1 && in.side != 2) || in.code == 0 || in.code == 7 || (in.code == 3 && !S.keepSigns)) continue;
@@ -823,11 +826,13 @@ std::vector<Turn> instructionTurns(const Route& r, float lo, float hi) {
         t.s = t.from = t.to = s;
         t.dir = in.side == 2 ? 1 : -1;
         t.keep = in.code == 3;
+        t.uturn = in.code == 6;
         t.in = norm(flat(pointAt(r, s) - pointAt(r, std::max(0.f, s - S.turnLook))));
         if (len(t.in) < 0.5f) continue;
         out.push_back(t);
     }
     std::sort(out.begin(), out.end(), [](const Turn& a, const Turn& b) { return a.s < b.s; });
+    if (!merge) return out;
     std::vector<Turn> merged;
     for (const Turn& t : out) {
         if (!merged.empty() && merged.back().dir == t.dir && t.s - merged.back().to < 2.f * S.turnLook) { merged.back().to = t.s; continue; }
@@ -837,10 +842,10 @@ std::vector<Turn> instructionTurns(const Route& r, float lo, float hi) {
 }
 
 // The turns between `lo` and `hi` along the route: where the game's own directions say turn (or, with
-// [TurnSigns] Source=Shape, or without them, wherever the route bends sharply). Shared by the turn signs
-// and the turn sweep, which look at the same turns.
-std::vector<Turn> turnsAhead(const Route& r, float lo, float hi) {
-    if (S.signsFromGame && r.fromGps && g_gpsInstrOk) return instructionTurns(r, lo, hi);
+// [TurnSigns] Source=Shape, or without them, wherever the route bends sharply). The turn signs take
+// two close turns the same way as one (`merge`), the turn sweep each on its own.
+std::vector<Turn> turnsAhead(const Route& r, float lo, float hi, bool merge) {
+    if (S.signsFromGame && r.fromGps && g_gpsInstrOk) return instructionTurns(r, lo, hi, merge);
     std::vector<Turn> out;
     // scanned wider than lo..hi, so a turn running over either end still has its whole stretch measured
     for (const Turn& t : findTurns(r, lo - 2.f * S.turnLook, hi + 2.f * S.turnLook))
@@ -849,13 +854,16 @@ std::vector<Turn> turnsAhead(const Route& r, float lo, float hi) {
 }
 
 // Keeps a sign over each turn (from the game's directions, or the route's shape) from MinDistance to MaxDistance (plus
-// the speed lookahead) ahead of the car. `covered[i]` says turn `ahead[i]` got a turn sweep instead: no sign there.
-void updateSigns(const Route& r, float s0, float speedExtra, const std::vector<Turn>& ahead, const std::vector<char>& covered) {
+// the speed lookahead) ahead of the car. The turns in `swept` got a turn sweep instead: no sign there.
+void updateSigns(const Route& r, float s0, float speedExtra, const std::vector<Turn>& swept) {
     std::vector<Turn> turns;
     if (S.turnSigns) {
         float lo = s0 + S.signMinDistance, hi = s0 + std::min(S.signMaxDistance + speedExtra, S.speedMaxDistance + 100.f);
-        for (size_t i = 0; i < ahead.size(); i++)
-            if (!covered[i] && ahead[i].s >= lo && ahead[i].s <= hi) turns.push_back(ahead[i]);
+        for (const Turn& t : turnsAhead(r, lo, hi, true)) {
+            bool covered = false;
+            for (const Turn& w : swept) covered = covered || (w.dir == t.dir && fabsf(w.s - t.s) < 5.f);
+            if (!covered) turns.push_back(t);
+        }
     }
     // each turn keeps the sign it had: the nearest one the same way within the turn's stretch (or 25 m), even one
     // already fading out. A sign whose turn has moved (the route's end of it is measured again as the car comes
@@ -931,9 +939,11 @@ struct SweepArrow {
     V3 face;  // the way its face points (horizontal, toward the driver coming up to the turn)
 };
 struct SweepCache {
-    float turnS;
+    V3 at;         // where the turn is: the route is read anew (another id, other distances) as the car drives along it
     int dir;
-    int routeId;
+    V3 in, out;    // the ways into and out of it: another route through the same junction is another turn
+    bool sure;     // the road's edges were found (not when the roads there are not loaded yet: looked at again)
+    ULONGLONG builtAt;
     std::vector<SweepArrow> arrows;  // empty: this turn gets no sweep (looked at, and failed)
 };
 std::vector<SweepCache> g_sweepCache;
@@ -945,15 +955,52 @@ float cross2(const V3& a, const V3& b) { return a.x * b.y - a.y * b.x; }
 // along a race corner, each turned a little more than the one before instead of all pointing the same way.
 // It starts 35 degrees back from sideways, so the first arrows face the lane the car is in more squarely,
 // and ends halfway from sideways toward the way out: along the road out itself on a right-angle turn, and
-// slightly toward it on a shallower or sharper one.
+// slightly toward it on a shallower or sharper one. (The end is past the start for any turn over 20 degrees.)
 void sweepOrient(const V3& dIn, float angleDeg, int dir, float progress, V3* tip, V3* face) {
-    float turn = fabsf(angleDeg);
-    float endOff = clampf(90.f - turn, -55.f, 55.f);
-    float start = (90.f + endOff) - 35.f;
-    float end = 45.f + turn * 0.5f;
+    float start = 90.f - 35.f;
+    float end = 45.f + fabsf(angleDeg) * 0.5f;
     float rot = (start + (end - start) * clampf(progress, 0.f, 1.f)) * kDeg;
     *tip = rot2(norm(flat(dIn)), dir * rot);
     *face = rot2(*tip, dir * 90.f * kDeg);
+}
+
+// The ways into and out of a turn, measured on the straights before and after it as turnAt does (at the turn itself
+// the route is still going round), but not past the turns before and after it.
+struct SweepWays {
+    V3 in, out;    // the headings
+    V3 pIn, pOut;  // a point of the route on each
+    float angle;   // how much the route turns in between (degrees, positive left), followed the whole way round
+};
+bool sweepWays(const Route& r, float from, float to, float prevS, float nextS, SweepWays* w) {
+    const float L = S.turnLook;
+    float b1 = std::max(std::max(0.f, from - 2.f * L), prevS + 1.f), b0 = std::min(from, std::max(from - L, b1 + 5.f));
+    float a1 = std::min(std::min(r.length, to + 2.f * L), nextS - 1.f), a0 = std::max(to, std::min(to + L, a1 - 5.f));
+    if (b0 - b1 < 2.f || a1 - a0 < 2.f) return false;
+    w->pIn = pointAt(r, b0);
+    w->pOut = pointAt(r, a0);
+    w->in = norm(flat(w->pIn - pointAt(r, b1)));
+    w->out = norm(flat(pointAt(r, a1) - w->pOut));
+    if (len(w->in) < 0.5f || len(w->out) < 0.5f) return false;
+    float total = 0.f;
+    V3 prev = w->in;
+    for (float x = b0; x <= a0; x += 3.f) {
+        V3 h = headingAt(r, x);
+        if (len(h) < 0.5f) continue;
+        total += signedTurn(prev, h);
+        prev = h;
+    }
+    w->angle = (total + signedTurn(prev, w->out)) / kDeg;
+    return true;
+}
+
+// A row's points are `step` metres apart along a line: at most this many, so a low Spacing still leaves markers
+constexpr int kSweepCurveMax = 16, kSweepTail = 6, kSweepRowMax = 20, kSweepBendMax = 14;
+struct SweepLinePt { V3 at; float len; };  // a point of a line, and the metres along it
+V3 sweepLineAt(const std::vector<SweepLinePt>& line, float want) {
+    size_t k = 1;
+    while (k + 1 < line.size() && line[k].len < want) k++;
+    const SweepLinePt &a = line[k - 1], &b = line[k];
+    return lerp(a.at, b.at, b.len > a.len ? clampf((want - a.len) / (b.len - a.len), 0.f, 1.f) : 0.f);
 }
 
 // How far the road goes out from p in direction n: the last metre that is road, probing on the road as
@@ -978,12 +1025,11 @@ float edgeWide(const V3& p, const V3& along, const V3& n, float z) {
 // The sweep at a street corner: from the outside edge of the incoming road, where the crossing road
 // begins, in a curve across to its far edge, and on along that. The corner is where the two straight
 // ways (before the turn and after it) meet, and the route must pass near it.
-bool streetSweep(const Route& r, const Turn& t, const V3& dIn, const V3& dOut, float angleDeg, std::vector<SweepArrow>* out) {
+bool streetSweep(const Route& r, const Turn& t, const SweepWays& w, bool* sure, std::vector<SweepArrow>* out) {
+    const V3 dIn = w.in, dOut = w.out;
     float cr = cross2(dIn, dOut);
     if (fabsf(cr) < 0.05f) return false;
-    V3 a0 = pointAt(r, std::max(0.f, t.s - S.turnLook));
-    V3 b0 = pointAt(r, std::min(r.length, t.s + S.turnLook));
-    V3 rel = b0 - a0;
+    V3 a0 = w.pIn, rel = w.pOut - a0;
     float sAlong = cross2(rel, dOut) / cr;
     float uAlong = cross2(rel, dIn) / cr;
     if (sAlong < 0.f || sAlong > 60.f || uAlong < -60.f || uAlong > 0.f) return false;
@@ -999,10 +1045,13 @@ bool streetSweep(const Route& r, const Turn& t, const V3& dIn, const V3& dOut, f
     float side = -90.f * t.dir * kDeg;  // the outside of the turn is opposite to the way it turns
     V3 nIn = rot2(dIn, side), nOut = rot2(dOut, side);
     float wIn = edgeWide(p, -dIn, nIn, p.z);
+    *sure = wIn >= 0.f;
     if (wIn < 0.f) wIn = 6.f;
     float wFar = edgeWide(p, dOut, nOut, p.z);
+    *sure = *sure && wFar >= 0.f;
     if (wFar < 0.f) wFar = 6.5f;
     float wNear = edgeWide(p, dOut, -nOut, p.z);
+    *sure = *sure && wNear >= 0.f;
     if (wNear < 0.f) wNear = wFar;
     // the edge the car comes in along, the crossing road's far edge and its near one
     V3 pe = p + nIn * wIn, po = p + nOut * wFar, pn = p - nOut * wNear;
@@ -1011,8 +1060,7 @@ bool streetSweep(const Route& r, const Turn& t, const V3& dIn, const V3& dOut, f
     float farAlong = clampf(cross2(po - pe, dOut) / cr, 0.f, 16.f);
     V3 s0p = pe + dIn * begin, c0 = pe + dIn * farAlong, t0 = po;
     // the sweep curve, with the metres along it
-    struct LinePt { V3 at; float len; };
-    std::vector<LinePt> line;
+    std::vector<SweepLinePt> line;
     for (int i = 0; i <= 48; i++) {
         float u = (float)i / 48.f;
         V3 at = s0p * ((1.f - u) * (1.f - u)) + c0 * (2.f * u * (1.f - u)) + t0 * (u * u);
@@ -1022,93 +1070,100 @@ bool streetSweep(const Route& r, const Turn& t, const V3& dIn, const V3& dOut, f
     }
     float whole = line.back().len;
     if (whole < 4.f) return false;
-    int count = std::max(3, std::min(8, (int)lroundf(whole / S.sweepSpacing)));
-    float step = whole / count;
+    int count = std::max(3, std::min(kSweepCurveMax, (int)lroundf(whole / S.sweepSpacing)));
+    int tail = std::min(kSweepTail, kSweepRowMax - count);
+    float step = whole / count;  // Spacing, or as near to it as fits the curve; the far edge goes on with the same
     // the row's whole length, curve and far edge together: the tips turn by progress along all of it
-    float rowLen = whole + 5.f * S.sweepSpacing;
-    for (int i = 0; i < count; i++) {
+    float rowLen = whole + (tail - 1) * step;
+    for (int i = 0; i < count + tail; i++) {
         float want = i * step;
-        size_t k = 1;
-        while (k < line.size() && line[k].len < want) k++;
-        const LinePt& a = line[k - 1];
-        const LinePt& b = line[std::min(k, line.size() - 1)];
         SweepArrow sw;
-        sw.at = lerp(a.at, b.at, b.len > a.len ? (want - a.len) / (b.len - a.len) : 0.f);
-        sweepOrient(dIn, angleDeg, t.dir, want / rowLen, &sw.tip, &sw.face);
-        out->push_back(sw);
-    }
-    // and on along the far edge, the tips still turning a little more each
-    for (int i = 0; i < 6; i++) {
-        SweepArrow sw;
-        sw.at = t0 + dOut * ((float)i * S.sweepSpacing);
+        sw.at = i < count ? sweepLineAt(line, want) : t0 + dOut * (want - whole);
         sw.at.z = p.z;
-        sweepOrient(dIn, angleDeg, t.dir, (whole + (float)i * S.sweepSpacing) / rowLen, &sw.tip, &sw.face);
+        sweepOrient(dIn, w.angle, t.dir, want / rowLen, &sw.tip, &sw.face);
         out->push_back(sw);
     }
-    return out->size() >= 3;
+    return true;
 }
 
 // The sweep at a bend that is no street corner: along the route's line, moved to the outside of the
-// turn (a little at first, more where it has turned), the arrows turned as the turn gets done.
-bool bendSweep(const Route& r, const Turn& t, const V3& dIn, float angleDeg, std::vector<SweepArrow>* out) {
-    struct LinePt { V3 at; float len; };
-    std::vector<LinePt> line;
-    float angleRad = fabsf(angleDeg) * kDeg;
+// turn (a little at first, more where it has turned), the arrows turned as the turn gets done. Where the
+// bend is longer than the row, the row sits at its middle.
+bool bendSweep(const Route& r, const Turn& t, const SweepWays& w, std::vector<SweepArrow>* out) {
+    std::vector<SweepLinePt> line;
+    float angleRad = fabsf(w.angle) * kDeg, middle = -1.f;
     for (float s = std::max(0.f, t.s - 30.f); s <= std::min(r.length, t.s + 30.f); s += 1.f) {
         V3 h = headingAt(r, s);
         if (len(h) < 0.5f) continue;
-        float done = angleRad > 1e-3f ? clampf(fabsf(signedTurn(dIn, h)) / angleRad, 0.f, 1.f) : 0.f;
+        float done = angleRad > 1e-3f ? clampf(fabsf(signedTurn(w.in, h)) / angleRad, 0.f, 1.f) : 0.f;
         V3 at = pointAt(r, s) + rot2(norm(flat(h)), -t.dir * 90.f * kDeg) * (4.f + 2.5f * done);
         float acc = line.empty() ? 0.f : line.back().len + dist2d(at, line.back().at);
         line.push_back({at, acc});
+        if (middle < 0.f && done >= 0.5f) middle = acc;
     }
     if (line.size() < 3 || line.back().len < 6.f) return false;
     float whole = line.back().len;
-    int count = std::max(3, std::min(9, (int)lroundf(whole / S.sweepSpacing)));
-    float step = whole / count;
+    if (middle < 0.f) middle = whole * 0.5f;
+    float rowLen = std::min(whole, (kSweepBendMax - 1) * S.sweepSpacing);
+    float begin = clampf(middle - rowLen * 0.5f, 0.f, whole - rowLen);
+    int count = std::max(3, std::min(kSweepBendMax, (int)(rowLen / S.sweepSpacing + 0.01f) + 1));
+    float step = rowLen / (count - 1);
     for (int i = 0; i < count; i++) {
-        float want = i * step;
-        size_t k = 1;
-        while (k < line.size() && line[k].len < want) k++;
-        const LinePt& a = line[k - 1];
-        const LinePt& b = line[std::min(k, line.size() - 1)];
-        float f = b.len > a.len ? (want - a.len) / (b.len - a.len) : 0.f;
         SweepArrow sw;
-        sw.at = lerp(a.at, b.at, f);
-        sweepOrient(dIn, angleDeg, t.dir, want / whole, &sw.tip, &sw.face);
+        sw.at = sweepLineAt(line, begin + i * step);
+        sweepOrient(w.in, w.angle, t.dir, i * step / rowLen, &sw.tip, &sw.face);
         out->push_back(sw);
     }
-    return out->size() >= 3;
+    return true;
 }
 
-// The sweep's arrows at a turn, spread so none heaps behind the one before it seen from 35 m before
-// the turn (where the car reads the row). Cached per route and turn: probing the road's edges is too
-// many natives to repeat every frame, and the row stands still while the car drives toward it.
-bool buildSweep(const Route& r, const Turn& t, std::vector<SweepArrow>* out) {
-    for (const SweepCache& c : g_sweepCache)
-        if (c.routeId == r.id && c.dir == t.dir && fabsf(c.turnS - t.s) < 3.f) { *out = c.arrows; return !out->empty(); }
-    g_sweepCache.erase(std::remove_if(g_sweepCache.begin(), g_sweepCache.end(), [&](const SweepCache& c) { return c.routeId != r.id; }), g_sweepCache.end());
+// The sweep's arrows at turn ts[i], spread so none heaps behind the one before it seen from 35 m before
+// the turn (where the car reads the row). Cached per turn, by where it is: probing the road's edges is too
+// many natives to repeat every frame, and the row stands still while the car drives toward it. Built again
+// only while the turn is still ahead and the road's edges there were not found (once a second).
+// A U-turn gets none: a row that leads round a corner would point down the wrong road.
+bool buildSweep(const Route& r, const std::vector<Turn>& ts, size_t i, float s0, std::vector<SweepArrow>* out) {
+    const Turn& t = ts[i];
+    const float kFar = 1e9f, kPair = 2.f * S.turnLook;
+    size_t p = i, n = i;  // the turns before and after it (not the same one given twice)
+    while (p > 0 && t.s - ts[p].s < 3.f) p--;
+    while (n + 1 < ts.size() && ts[n].s - t.s < 3.f) n++;
+    bool hasPrev = t.s - ts[p].s >= 3.f, hasNext = ts[n].s - t.s >= 3.f;
+    SweepWays w;
+    bool ok = sweepWays(r, t.s, t.s, hasPrev ? ts[p].s : -kFar, hasNext ? ts[n].s : kFar, &w);
+    V3 at = pointAt(r, t.s);
+    float ahead = t.s - s0;
+    bool close = ahead < kPair + 10.f;  // the way in is being driven (and the route behind may be gone): not measured again
+    ULONGLONG now = GetTickCount64();
+    for (size_t k = 0; k < g_sweepCache.size(); k++) {
+        const SweepCache& c = g_sweepCache[k];
+        if (c.dir != t.dir || dist2d(c.at, at) > 5.f || fabsf(c.at.z - at.z) > 4.f) continue;
+        if (!close && ok && (dot(c.in, w.in) < 0.96f || dot(c.out, w.out) < 0.96f)) continue;
+        if (!close && !c.sure && now - c.builtAt > 1000) { g_sweepCache.erase(g_sweepCache.begin() + k); break; }
+        *out = c.arrows;
+        return !out->empty();
+    }
     std::vector<SweepArrow> pts;
-    V3 dIn = t.in;
-    if (len(dIn) < 0.5f) dIn = pointAt(r, t.s) - pointAt(r, std::max(0.f, t.s - S.turnLook));
-    V3 dOut = pointAt(r, std::min(r.length, t.s + S.turnLook)) - pointAt(r, t.s);
-    bool ok = len(dIn) >= 0.5f && len(dOut) >= 0.5f;
-    if (ok) {
-        dIn = norm(flat(dIn));
-        dOut = norm(flat(dOut));
-        float ang = fabsf(signedTurn(dIn, dOut)) / kDeg;
-        if (ang >= 35.f && ang <= 150.f) ok = streetSweep(r, t, dIn, dOut, t.dir * ang, &pts);
-        if (!ok && ang >= 35.f) { pts.clear(); ok = bendSweep(r, t, dIn, t.dir * ang, &pts); }
+    bool sure = true;
+    ok = ok && !t.uturn && w.angle * t.dir >= 35.f && w.angle * t.dir <= 150.f;
+    SweepWays both;  // with the turn before or after it, the same way and close: a U-turn in two
+    if (ok && hasNext && ts[n].dir == t.dir && ts[n].s - t.s < kPair &&
+        sweepWays(r, t.s, ts[n].s, hasPrev ? ts[p].s : -kFar, kFar, &both) && fabsf(both.angle) > 150.f) ok = false;
+    if (ok && hasPrev && ts[p].dir == t.dir && t.s - ts[p].s < kPair &&
+        sweepWays(r, ts[p].s, t.s, -kFar, hasNext ? ts[n].s : kFar, &both) && fabsf(both.angle) > 150.f) ok = false;
+    if (ok && !streetSweep(r, t, w, &sure, &pts)) {
+        pts.clear();
+        sure = true;
+        ok = bendSweep(r, t, w, &pts);
     }
     if (ok) {
-        V3 eye = pointAt(r, std::max(0.f, t.s - 35.f));
-        eye.z += 1.3f;
+        V3 eye = at - w.in * 35.f;
         std::vector<SweepArrow> kept;
         for (const SweepArrow& a : pts) {
             if (!kept.empty()) {
                 V3 toPrev = flat(kept.back().at - eye), toThis = flat(a.at - eye);
                 float dPrev = std::max(1.f, len(toPrev)), dThis = std::max(1.f, len(toThis));
-                float sep = fabsf(signedTurn(toPrev, toThis));
+                float sep = fabsf(signedTurn(norm(toPrev), norm(toThis)));
                 float need = 0.55f * S.sweepMarkerScale / dThis;
                 bool deeper = dThis >= dPrev * 1.3f || dPrev >= dThis * 1.3f;
                 if (sep < need && !deeper) continue;  // one heap: it would read as one arrow behind the other
@@ -1118,8 +1173,10 @@ bool buildSweep(const Route& r, const Turn& t, std::vector<SweepArrow>* out) {
         pts = kept;
         ok = pts.size() >= 3;
     }
-    g_sweepCache.push_back({t.s, t.dir, r.id, ok ? pts : std::vector<SweepArrow>()});
-    if (ok) *out = pts;
+    if (!ok) pts.clear();
+    if (g_sweepCache.size() >= 16) g_sweepCache.erase(g_sweepCache.begin());
+    g_sweepCache.push_back({at, t.dir, w.in, w.out, sure, now, pts});
+    *out = pts;
     return ok;
 }
 
@@ -1141,13 +1198,17 @@ bool sweepSeen(const Placement& p, const V3& eye, bool now) {
 
 // Keeps a row of arrows at the next sharp turn (and the one after it, when it follows so closely that
 // both are one move), from MinDistance to MaxDistance (plus the speed lookahead) ahead of the car.
-// Returns, per turn in `ahead`, whether it got a sweep (its floating sign then steps aside).
-std::vector<char> updateSweeps(const Route& r, const std::vector<Turn>& ahead, float s0, float speedExtra, const V3& eye) {
-    std::vector<char> covered(ahead.size(), 0);
+// Returns the turns that got a sweep (their floating signs then step aside).
+constexpr size_t kSweepMarkers = 48;     // a second row only while all of the mod's markers stay within this many ...
+constexpr size_t kSweepMarkersMax = 56;  // ... and no sweep arrow is ever made past this many (the engine has 64)
+std::vector<Turn> updateSweeps(const Route& r, float s0, float speedExtra, const V3& eye) {
+    std::vector<Turn> swept;
     struct Desired { SweepArrow a; float turnS; int dir; int idx; };
     std::vector<Desired> desired;
     if (S.sweep) {
         float lo = s0 + S.sweepMinDistance, hi = s0 + std::min(S.sweepMaxDistance + speedExtra, S.speedMaxDistance + 100.f);
+        // looked for wider than lo..hi: a turn is measured up to the ones before and after it
+        std::vector<Turn> ahead = turnsAhead(r, lo - 2.f * S.turnLook, hi + 2.f * S.turnLook, false);
         std::vector<int> pick;
         for (size_t i = 0; i < ahead.size() && pick.size() < 2; i++) {
             if (ahead[i].keep || ahead[i].s < lo || ahead[i].s > hi) continue;
@@ -1156,22 +1217,38 @@ std::vector<char> updateSweeps(const Route& r, const std::vector<Turn>& ahead, f
         }
         for (int ti : pick) {
             std::vector<SweepArrow> pts;
-            if (!buildSweep(r, ahead[ti], &pts)) continue;
-            covered[ti] = 1;
-            for (size_t j = 0; j < pts.size(); j++) desired.push_back({pts[j], ahead[ti].s, ahead[ti].dir, (int)j});
+            if (!buildSweep(r, ahead, ti, s0, &pts)) continue;
+            size_t first = desired.size();
+            if (first) {
+                // the second row: only with markers to spare (a few more once it is there, so it does not come and go)
+                static ULONGLONG shownAt = 0;
+                ULONGLONG now = GetTickCount64();
+                size_t others = g_signs.size() + g_places.size();
+                if (others + first + pts.size() > kSweepMarkers + (now - shownAt < 500 ? 6 : 0)) continue;
+                shownAt = now;
+            }
+            swept.push_back(ahead[ti]);
+            for (size_t j = 0; j < pts.size(); j++) {
+                // the first row's end runs along the edge the second one starts on: one arrow there, not two
+                bool taken = false;
+                for (size_t k = 0; k < first; k++) taken = taken || dist2d(desired[k].a.at, pts[j].at) < S.sweepSpacing * 0.7f;
+                if (!taken) desired.push_back({pts[j], ahead[ti].s, ahead[ti].dir, (int)j});
+            }
         }
     }
-    auto grounded = [](const V3& at, V3* n) {
-        V3 q = at;
+    auto ground = [](Placement& p, const V3& at) {
         float gz;
         V3 gn(0, 0, 1);
-        if (roadSurface(q, &gz, &gn)) {
-            q.z = gz;
-            if (gn.z < 0.7f) gn = V3(0, 0, 1);
-        }
-        *n = norm(gn);
-        return q;
+        p.road = at;
+        p.onGround = roadSurface(at, &gz, &gn);
+        if (p.onGround) p.road.z = gz;
+        p.up = gn.z < 0.7f ? V3(0, 0, 1) : norm(gn);
     };
+    // the ground far ahead is not streamed in yet when a row comes up: looked for again until it is
+    static ULONGLONG groundAgainAt = 0;
+    ULONGLONG tick = GetTickCount64();
+    bool groundAgain = tick - groundAgainAt >= 250;
+    if (groundAgain) groundAgainAt = tick;
     // each arrow keeps the one it had: the nearest unused one of the same row and place in it
     std::vector<int> owner(desired.size(), -1);
     std::vector<char> used(g_sweeps.size(), 0);
@@ -1190,8 +1267,14 @@ std::vector<char> updateSweeps(const Route& r, const std::vector<Turn>& ahead, f
         p.s = desired[k].turnS;
         p.turnS = desired[k].turnS;
         p.leaving = false;
-        if (dist2d(desired[k].a.at, p.road) > 2.f || len(desired[k].a.tip - p.tip) > 0.05f || len(desired[k].a.face - p.face) > 0.05f) {
-            p.road = grounded(desired[k].a.at, &p.up);
+        bool moved = dist2d(desired[k].a.at, p.road) > 2.f || len(desired[k].a.tip - p.tip) > 0.05f || len(desired[k].a.face - p.face) > 0.05f;
+        bool found = false;
+        if (!moved && !p.onGround && groundAgain) {
+            ground(p, desired[k].a.at);
+            found = p.onGround;
+        }
+        if (moved || found) {
+            if (moved) ground(p, desired[k].a.at);
             p.tip = desired[k].a.tip;
             p.face = desired[k].a.face;
             if (poseSweep(p) && p.marker) p.marker = markerAt(p.marker, p.pos, p.rot, p.scale, p.thick, p.opacity * std::max(p.alpha, 0) / 8.f);
@@ -1217,7 +1300,7 @@ std::vector<char> updateSweeps(const Route& r, const std::vector<Turn>& ahead, f
         p.scale = S.sweepMarkerScale;
         p.opacity = S.sweepMarkerOpacity;
         p.thick = 1.f;
-        p.road = grounded(desired[k].a.at, &p.up);
+        ground(p, desired[k].a.at);
         poseSweep(p);
         g_sweeps.push_back(p);
     }
@@ -1226,8 +1309,8 @@ std::vector<char> updateSweeps(const Route& r, const std::vector<Turn>& ahead, f
         p.seen = sweepSeen(p, eye, p.seen);
         if (!p.seen && p.marker) releasePlace(p);  // hidden for now; it comes back when seen again
     }
-    showPlacements(g_sweeps);
-    return covered;
+    showPlacements(g_sweeps, kSweepMarkersMax);
+    return swept;
 }
 
 // =========================================================================================== frame
@@ -1564,19 +1647,10 @@ void update() {
     }
 
     lap(2);
-    // the turns ahead, once for both: the sweep first (it replaces the floating sign where it covers a
-    // turn), then the turn signs (there are few, and they matter most), then markers for the road arrows
-    std::vector<Turn> ahead;
-    std::vector<char> covered;
-    if (S.turnSigns || S.sweep) {
-        float lo = s0 + (S.sweep ? std::min(S.signMinDistance, S.sweepMinDistance) : S.signMinDistance);
-        float hi = s0 + std::min(std::max(S.turnSigns ? S.signMaxDistance + g_speedExtra : 0.f,
-                                          S.sweep ? S.sweepMaxDistance + g_speedExtra : 0.f),
-                                 S.speedMaxDistance + 100.f);
-        ahead = turnsAhead(r, lo, hi);
-    }
-    covered = updateSweeps(r, ahead, s0, g_speedExtra, car + V3(0, 0, 1.3f));
-    updateSigns(r, s0, g_speedExtra, ahead, covered);
+    // the sweep first (it replaces the floating sign where it covers a turn), then the turn signs (there are few, and
+    // they matter most), then markers for the road arrows
+    std::vector<Turn> swept = updateSweeps(r, s0, g_speedExtra, car + V3(0, 0, 1.3f));
+    updateSigns(r, s0, g_speedExtra, swept);
     for (auto& p : g_places) if (!p.posed && !p.leaving) posePlacement(p);
     showPlacements(g_places);
 
@@ -1626,6 +1700,7 @@ FILETIME iniTime() {
 // GpsArrows.ini was saved: remove every marker and read the settings again (the arrows come back next frame).
 void reloadSettings() {
     hideAll();
+    g_sweepCache.clear();
     g_route = Route();
     loadSettings();
     logf("GpsArrows.ini changed: settings read again");
