@@ -13,6 +13,7 @@ glowing chevrons on the road ahead that shows you where to go, through every tur
   and turn pink on mission routes.
 - 🪧 **Turn signs you can't miss.** Coming up to a turn, a keep left / right or a U-turn? A big chevron floats
   above the junction like a road sign, pointing the way, and down toward your lane for a keep left / right.
+- 🌀 **Sweep round the corner.** Switch the turn sweep on and, at a sharp turn, a row of upright chevrons sweeps round the corner itself, starting at the edge of the road you come in on and across to the far edge of the road you leave on, like the arrows in the game's own races. Where a turn gets a sweep, the floating sign above it steps aside.
 - 🏎️ **Keeps up with you.** The faster you drive, the further ahead the arrows reach and the more spread out
   they get, so you see the turn early without a wall of arrows.
 - ➡️ **Hugs the corners.** The arrows bunch up in bends, so the trail follows the curve instead of cutting
@@ -46,6 +47,7 @@ Open the VISE menu and go to **Extensions & Custom Menus → GPS Heads-Up Displa
 - pick their colour for your own waypoint and for mission routes
 - turn fading on or off and set how long it takes
 - set up the turn signs: on or off, keep left / right signs and their angle, size, height and distance
+- set up the turn sweep: on or off, size, opacity, spacing and how far ahead it shows
 - put everything back with **Restore defaults**
 
 Changes apply at once and are saved to `GpsArrows.ini`, so they're still there next time. Only the changed values
@@ -68,11 +70,15 @@ The file has a few more settings than the menu. The most useful keys (each one i
 | `[Arrows] Spacing` | `18` | Metres between arrows ... |
 | `[Arrows] SpacingSeconds` | `0.8` | ... or at speed, this many seconds of driving between them (`0`: always `Spacing`) |
 | `[Arrows] MaxDistance` | `65` | How far ahead the arrows reach (plus `SpeedLookahead` seconds of driving) |
-| `[Arrows] Fade` | `1` | The arrows and turn signs fade in and out, over `FadeTimeMs` (`0`: they appear and disappear at once) |
+| `[Arrows] Fade` | `1` | The arrows, turn signs and sweeps fade in and out, over `FadeTimeMs` (`0`: they appear and disappear at once) |
 | `[Arrows] Glow` | `0` | `1` makes the nearest arrows light up the road around them |
 | `[TurnSigns] Enabled` | `1` | The floating chevron above turns; `Keep=0` leaves out keep left / right, `Height` sets how high |
 | `[TurnSigns] KeepAngle` | `30` | Keep left / right signs point this many degrees down toward the lane, like road signs (`0`: like a turn) |
 | `[TurnSigns] MarkerScale` | `3` | The size of the turn sign (`MarkerOpacity` works here too) |
+| `[TurnSweep] Enabled` | `0` | The row of arrows sweeping round sharp turns (off by default, so existing installs see no change; it replaces the floating turn sign there) |
+| `[TurnSweep] MarkerScale` | `2.2` | The size of the sweep arrows (`MarkerOpacity` works here too) |
+| `[TurnSweep] Spacing` | `2.8` | Metres between the sweep's arrows |
+| `[TurnSweep] MaxDistance` | `160` | A sweep shows for turns this far ahead (more at speed) |
 
 Delete the file to get the defaults back. Saving the file while the game runs applies it within a second.
 
@@ -109,6 +115,7 @@ the tag message as its notes. If the tag has no message, the notes list the comm
 - [VISE](https://github.com/letilav0/VISE) by letilav0 (MIT), whose C ABI header is in `sdk/vise.h`.
 - ViceHook by Ethan Aldrich (MIT), whose native wrappers are in `sdk/natives.h`, `nativecaller.h` and `types.h`.
 - Native names and hashes from the community native database (CC BY 4.0).
+- The turn sweep follows the idea in [DriveHUD](https://github.com/evaildev/DriveHUD) by evaildev: a row of arrows sweeping round the corner was theirs first. The implementation here is this mod's own.
 
 ## Licence
 
