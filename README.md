@@ -14,6 +14,9 @@ glowing chevrons on the road ahead that shows you where to go, through every tur
 - 🪧 **Turn signs you can't miss.** Coming up to a turn, a keep left / right or a U-turn? A big chevron floats
   above the junction like a road sign, pointing the way, and down toward your lane for a keep left / right.
 - 🌀 **Sweep round the corner.** Switch the turn sweep on and, at a sharp turn, a row of upright chevrons sweeps round the corner itself, starting at the edge of the road you come in on and across to the far edge of the road you leave on, like the arrows in the game's own races. Where a turn gets a sweep, the floating sign above it steps aside; U-turns keep their sign.
+
+  ![A row of cyan chevrons sweeping round a right turn at a city junction](docs/turn-sweep.jpg)
+
 - 🏎️ **Keeps up with you.** The faster you drive, the further ahead the arrows reach and the more spread out
   they get, so you see the turn early without a wall of arrows.
 - ➡️ **Hugs the corners.** The arrows bunch up in bends, so the trail follows the curve instead of cutting
