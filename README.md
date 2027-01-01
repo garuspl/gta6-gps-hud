@@ -36,6 +36,18 @@ Set a waypoint (or start a mission) and drive.
 Requires **GTA VI build 1.0.2.1**. Other game versions aren't supported: on another version the mod shows no
 arrows, and `vise.log` says why.
 
+### Updates
+
+GPS HUD tells you when a new version is out. Once a day at most it asks GitHub for the number of the latest
+release. When there's a newer one, a message pops up in the game (once for each new version), the top of the
+GPS Heads-Up Display page in the VISE menu says so, and so does `vise.log`. It doesn't update itself: download the
+new zip from [Releases](https://github.com/garuspl/gta6-gps-hud/releases) as before.
+
+It sends nothing about you or your game. GitHub sees the request come from your IP address, as with any web
+request, and sees it is from GpsArrows and which version. To switch it off, turn off
+**Check for updates** in the menu, or set `CheckForUpdates=0` in `GpsArrows.ini`. The answer is kept in
+`GpsArrows.update` next to the plugin until the next check.
+
 ## Settings
 
 ### In the game
@@ -43,6 +55,7 @@ arrows, and `vise.log` says why.
 Open the VISE menu and go to **Extensions & Custom Menus → GPS Heads-Up Display**. There you can:
 
 - switch the arrows on or off, and choose whether they show only in road vehicles
+- see which version you have, and whether a newer one is out (and switch that check off)
 - change the chevrons' size, opacity, thickness, tilt and spacing, and how near and far they reach
 - pick their colour for your own waypoint and for mission routes
 - turn fading on or off and set how long it takes
@@ -61,6 +74,7 @@ The file has a few more settings than the menu. The most useful keys (each one i
 | --- | --- | --- |
 | `[General] ToggleKey` | `F7` | Turns the HUD on and off |
 | `[General] RoadVehiclesOnly` | `1` | Hides the arrows outside cars, bikes and trucks |
+| `[General] CheckForUpdates` | `1` | Once a day, asks GitHub whether a newer version is out (see [Updates](#updates)) |
 | `[Arrows] MarkerScale` | `1.5` | The size of the chevrons on the road |
 | `[Arrows] MarkerOpacity` | `1` | How opaque they are, `0` to `1` (`0.3` gives a subtle look) |
 | `[Arrows] MarkerThickness` | `0.2` | How thick they are, as a share of the chevron's normal thickness (lower: flatter on the road) |

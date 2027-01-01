@@ -27,6 +27,7 @@
 #include <vector>
 #include "natives.h"
 #include "vise_menu_ext.h"
+#include "update_check.h"
 
 namespace {
 
@@ -152,6 +153,7 @@ struct Settings {
     int debugKey = 0;
     bool debug = false;
     bool roadOnly = true;  // hide in boats, jet skis, helicopters, planes and trains
+    bool checkUpdates = true;  // once a day, ask GitHub whether a newer release is out (update_check.cpp)
     // route
     float arriveDistance = 20.f;
     // the arrows on the road
@@ -218,6 +220,7 @@ const char* kDefaultIni =
     "DebugKey=NONE\n"
     "Debug=0                 ; 1: route info on screen and in vise.log\n"
     "RoadVehiclesOnly=1      ; hide the arrows in boats, jet skis, helicopters, planes and trains\n"
+    "CheckForUpdates=1       ; once a day, ask GitHub whether a newer version is out (nothing else is sent)\n"
     "\n"
     "[Route]\n"
     "; the arrows follow the minimap's own GPS route, and only that: with none, they hide\n"
@@ -318,6 +321,7 @@ void loadSettings() {
     S.debugKey = keyFromName(iniStr("General", "DebugKey", "NONE").c_str(), 0);
     S.debug = iniI("General", "Debug", 0) != 0;
     S.roadOnly = iniI("General", "RoadVehiclesOnly", 1) != 0;
+    S.checkUpdates = iniI("General", "CheckForUpdates", 1) != 0;
 
     S.arriveDistance = iniF("Route", "ArriveDistance", S.arriveDistance);
 
@@ -1794,7 +1798,7 @@ struct MenuRow {
     float def, lo, hi, step;  // a list's def is an option index
     const MenuOption* opts;
     int nopts;
-    bool live;  // applied at once, without reading the settings again (Enabled, Debug)
+    bool live;  // applied at once, without reading the settings again (Enabled, Debug, CheckForUpdates)
     vise_menu_ext_handle_t h{0};
     std::atomic<float> value{0.f};
     std::atomic<bool> pending{false};
@@ -1810,6 +1814,7 @@ MenuRow g_rows[] = {
     {RowKind::Toggle, "General", "Enabled", "Show the arrows", "The arrows on the road along your GPS route, and the turn signs. F7 switches them until the game restarts.", 1, 0, 1, 1, nullptr, 0, true},
     {RowKind::Toggle, "General", "RoadVehiclesOnly", "Only in road vehicles", "Hide the arrows outside cars, bikes and trucks.", 1, 0, 1, 1, nullptr, 0, false},
     {RowKind::Toggle, "General", "Debug", "Debug line", "Route info at the bottom of the screen and in vise.log.", 0, 0, 1, 1, nullptr, 0, true},
+    {RowKind::Toggle, "General", "CheckForUpdates", "Check for updates", "Once a day, ask GitHub whether a newer version is out, and say so here and on screen. Nothing else is sent.", 1, 0, 1, 1, nullptr, 0, true},
 
     {RowKind::Header, nullptr, nullptr, "Arrows on the road", nullptr, 0, 0, 0, 0, nullptr, 0, false},
     {RowKind::Float, "Arrows", "MarkerScale", "Size", "Chevron size (1: the race chevron's own size).", 1.5f, 0.5f, 5.f, 0.1f, nullptr, 0, false},
@@ -1847,6 +1852,22 @@ const vise_menu_ext_v1* g_menu = nullptr;
 vise_menu_ext_handle_t g_menuPage = 0;
 std::atomic<ULONGLONG> g_menuChangedAt{0};
 std::atomic<bool> g_menuReset{false};
+vise_menu_ext_handle_t g_menuVersion = 0;  // the page's first row: this version, and a newer one if there is one
+std::string g_updateNewer;                 // the newer release's tag, once the update check found one
+
+bool menuHasInfoRows(const vise_menu_ext_v1* e) {
+    return e->size >= offsetof(vise_menu_ext_v1, set_description) + sizeof(e->set_description);
+}
+
+void menuShowVersion() {
+    if (!g_menu || !g_menuVersion) return;
+    std::string text = GPSARROWS_VERSION;
+    if (!g_updateNewer.empty()) {
+        text += ", update available: " + g_updateNewer;
+        g_menu->set_description(g_menuVersion, "Download it from github.com/garuspl/gta6-gps-hud/releases");
+    }
+    g_menu->set_info_text(g_menuVersion, text.c_str());
+}
 
 const vise_menu_ext_v1* menuExt() {
     HMODULE m = GetModuleHandleW(L"vise-menu.asi");
@@ -1948,6 +1969,10 @@ void menuAttach() {
         return;
     g_menu = e;
     g_menuPage = page;
+    g_menuVersion = 0;
+    if (menuHasInfoRows(e) && e->register_info(kMenuPage, "Version", GPSARROWS_VERSION, &g_menuVersion) != VISE_OK)
+        g_menuVersion = 0;
+    menuShowVersion();
     for (MenuRow& r : g_rows) {
         r.h = 0;
         r.pending = false;
@@ -1992,6 +2017,7 @@ void menuDetach() {
     if (menuExt() == g_menu && g_menuPage) g_menu->unregister_submenu(g_menuPage);  // its rows go with it
     g_menu = nullptr;
     g_menuPage = 0;
+    g_menuVersion = 0;
     for (MenuRow& r : g_rows) r.h = 0;
 }
 
@@ -2023,6 +2049,7 @@ bool menuSave(bool* saved) {
         logf("vise-menu: [%s] %s=%s", r.sec, r.key, t.c_str());
         if (!strcmp(r.key, "Enabled") && !strcmp(r.sec, "General")) S.enabled = v > 0.5f;
         else if (!strcmp(r.key, "Debug") && !strcmp(r.sec, "General")) S.debug = v > 0.5f;
+        else if (!strcmp(r.key, "CheckForUpdates") && !strcmp(r.sec, "General")) S.checkUpdates = v > 0.5f;
         else reload = true;
     }
     return reload;
@@ -2031,7 +2058,8 @@ bool menuSave(bool* saved) {
 void scriptMain() {
     loadSettings();
     bool started = false;  // the markers a previous load left are removed once, when the player is there
-    ULONGLONG lastLog = 0, lastIniCheck = 0, lastMenuTry = 0;
+    ULONGLONG lastLog = 0, lastIniCheck = 0, lastMenuTry = 0, startedAt = 0;
+    bool updateNoticeDone = false;  // the update notice was considered this session (shown, or shown before)
     double frameMs = 0, peakMs = 0;
     FILETIME iniSeen = iniTime();
     for (;;) {
@@ -2061,6 +2089,28 @@ void scriptMain() {
         if (!started && me.valid()) {
             removeLeftMarkers();
             started = true;
+            startedAt = tick;
+        }
+        // the update check: started once it is on (it can be switched on later, in the menu), its answer logged and shown
+        // in the menu, and a newer release announced on screen once, a while after the game has loaded
+        if (S.checkUpdates) updateCheckStart(g_dir + "GpsArrows.update", GPSARROWS_VERSION);
+        {
+            std::string line, newer;
+            if (updateCheckTake(&line, &newer)) {
+                logf("%s", line.c_str());
+                g_updateNewer = !newer.empty() && (newer[0] == 'v' || newer[0] == 'V') ? newer.substr(1) : newer;
+                menuShowVersion();
+            }
+        }
+        if (!g_updateNewer.empty() && !updateNoticeDone && S.checkUpdates && started && tick - startedAt > 20000 &&
+            !CAM::IS_SCREEN_FADED_OUT()) {
+            updateNoticeDone = true;
+            if (!updateAnnounced(g_updateNewer)) {
+                std::string msg = "GPS HUD " + g_updateNewer + " is out (you have " GPSARROWS_VERSION
+                                  "). Get it from github.com/garuspl/gta6-gps-hud/releases";
+                showNotification(msg.c_str(), 10.f);
+                updateMarkAnnounced(g_updateNewer);
+            }
         }
         if (g_toggle) {
             g_toggle = false;
@@ -2155,4 +2205,5 @@ bool gpsDebugOn() { return S.debug; }
 void gpsShutdown() {  // VISE unloads the plugin: the menu page goes, the marker file is written as it is now
     menuDetach();
     flushMarkers(true);
+    updateCheckStop();
 }  // VISE unloads the plugin: the marker file as it is now

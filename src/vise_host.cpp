@@ -172,7 +172,7 @@ void setDebugText(const char* utf8) {
 }
 
 // VISE::_SHOW_HINT(title buf, body buf, seconds f32, 0, 0, 0, 0) -> message id: the game's own hint box.
-void showNotification(const char* utf8) {
+void showNotification(const char* utf8, float seconds) {
     logfmt("%s", utf8);
     if (!g_host || !g_host->resolve_native_name) return;
     static uint64_t hint = 0;
@@ -186,7 +186,7 @@ void showNotification(const char* utf8) {
     static char title[] = "GpsArrows";
     static char body[256];
     snprintf(body, sizeof body, "%s", utf8);
-    float secs = 2.5f;
+    float secs = seconds;
     uint32_t sb;
     memcpy(&sb, &secs, 4);
     nativeInit(hint);

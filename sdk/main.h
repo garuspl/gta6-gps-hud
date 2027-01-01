@@ -22,7 +22,7 @@ std::string nativeStats(int top);
 
 // ---- misc
 void logLine(const char* utf8);              // to vise.log
-void showNotification(const char* utf8);     // the game's own hint box (VISE::_SHOW_HINT). Script fiber only
+void showNotification(const char* utf8, float seconds = 2.5f);  // the game's own hint box (VISE::_SHOW_HINT). Script fiber only
 // Debug status line on VISE's overlay (only drawn while Debug=1). Any thread.
 void setDebugText(const char* utf8);
 

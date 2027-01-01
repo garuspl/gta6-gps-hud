@@ -11,7 +11,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")  # static runtime: no VC++ DLLs needed
 
-add_library(GpsArrows SHARED src/gpsarrows.cpp src/vise_host.cpp)
+add_library(GpsArrows SHARED src/gpsarrows.cpp src/vise_host.cpp src/update_check.cpp)
+target_link_libraries(GpsArrows PRIVATE winhttp)  # the update check
 target_include_directories(GpsArrows PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/sdk)
 set_target_properties(GpsArrows PROPERTIES PREFIX "" SUFFIX ".asi")
 target_compile_options(GpsArrows PRIVATE /W4 /bigobj /utf-8 /EHsc)
